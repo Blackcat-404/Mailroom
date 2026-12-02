@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Mailroom.Imap/Mailroom.Imap.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Mailroom.Imap.Tests/Mailroom.Imap.Tests.csproj" />
+  </Folder>
+</Solution>
