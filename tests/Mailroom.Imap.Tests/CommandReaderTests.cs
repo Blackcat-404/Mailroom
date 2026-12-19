@@ -85,6 +85,10 @@ public class CommandReaderTests
     [InlineData("\"my secret\"", "my secret")]
     [InlineData("\"\"", "")]
     [InlineData("\"ок\"", "ок")]
+    [InlineData("\"say \\\"hi\\\"\"", "say \"hi\"")]   // "say \"hi\""  -> say "hi"
+    [InlineData("\"C:\\\\dir\"", "C:\\dir")]           // "C:\\dir"     -> C:\dir
+    [InlineData("\"\\\\\"", "\\")]                     // "\\"          -> \
+    [InlineData("\"\\\"\"", "\"")]                     // "\""          -> "
     public void ReadQuoted_ReturnsContent(string input, string expected)
     {
         var reader = new CommandReader(input);
@@ -100,6 +104,9 @@ public class CommandReaderTests
     [InlineData("\"my secret")]
     [InlineData("\"a\r\nb\"")]
     [InlineData("\"a\nb\"")]
+    [InlineData("\"a\\b\"")]    // "a\b"   backslash before a non-special
+    [InlineData("\"abc\\")]     // "abc\   backslash at the end of text
+    [InlineData("\"abc\\\"")]   // "abc\"  escaped quote, so no closing quote
     public void ReadQuoted_Throws_WhenInvalid(string input)
     {
         var reader = new CommandReader(input);

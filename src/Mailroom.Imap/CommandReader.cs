@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Mailroom.Imap;
 
 public class CommandReader
@@ -29,26 +31,44 @@ public class CommandReader
     }
 
     // quoted (RFC 9051 §9): DQUOTE *QUOTED-CHAR DQUOTE.
-    // Escapes (\" and \\) are not handled yet.
+    // Inside, a backslash may only escape a quote or a backslash: \" and \\.
     public string ReadQuoted()
     {
         if (_pos >= _text.Length || _text[_pos] != '"')
             throw new FormatException($"Expected opening quote at {_pos}");
-        int start = ++_pos;
+        _pos++; // step past the opening quote
 
-        while (_pos < _text.Length && _text[_pos] != '"')
+        var value = new StringBuilder();
+
+        while (_pos < _text.Length)
         {
-            if (_text[_pos] is '\r' or '\n')
+            char c = _text[_pos];
+
+            if (c == '"')
+            {
+                _pos++; // step past the closing quote
+                return value.ToString();
+            }
+
+            if (c is '\r' or '\n')
                 throw new FormatException($"CR or LF inside quoted string at {_pos}");
+
+            if (c == '\\')
+            {
+                // The escaped character must exist and be one of the quoted-specials.
+                if (_pos + 1 >= _text.Length || _text[_pos + 1] is not ('"' or '\\'))
+                    throw new FormatException($"Invalid escape at {_pos}");
+
+                value.Append(_text[_pos + 1]);
+                _pos += 2; // skip the backslash and the escaped character
+                continue;
+            }
+
+            value.Append(c);
             _pos++;
         }
 
-        if (_pos >= _text.Length)
-            throw new FormatException("Expected closing quote");
-
-        string value = _text[start.._pos];
-        _pos++; // step past the closing quote
-        return value;
+        throw new FormatException("Expected closing quote");
     }
 
     // ATOM-CHAR (RFC 9051 §9): any CHAR (ASCII 1-127) except SP, CTL (0-31, 127)
