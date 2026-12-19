@@ -80,4 +80,62 @@ public class CommandReaderTests
 
         Assert.Throws<FormatException>(() => reader.ExpectSpace());
     }
+
+    [Theory]
+    [InlineData("\"my secret\"", "my secret")]
+    [InlineData("\"\"", "")]
+    [InlineData("\"ок\"", "ок")]
+    public void ReadQuoted_ReturnsContent(string input, string expected)
+    {
+        var reader = new CommandReader(input);
+
+        string value = reader.ReadQuoted();
+
+        Assert.Equal(expected, value);
+    }
+
+    [Theory]
+    [InlineData("bob")]
+    [InlineData("")]
+    [InlineData("\"my secret")]
+    [InlineData("\"a\r\nb\"")]
+    [InlineData("\"a\nb\"")]
+    public void ReadQuoted_Throws_WhenInvalid(string input)
+    {
+        var reader = new CommandReader(input);
+
+        Assert.Throws<FormatException>(() => reader.ReadQuoted());
+    }
+
+    [Fact]
+    public void ReadQuoted_MovesPastClosingQuote()
+    {
+        var reader = new CommandReader("\"bob\" x");
+
+        string value = reader.ReadQuoted();
+        reader.ExpectSpace();
+        string next = reader.ReadAtom();
+
+        Assert.Equal("bob", value);
+        Assert.Equal("x", next);
+    }
+
+    [Fact]
+    public void ReadsLoginWithQuotedPassword()
+    {
+        var reader = new CommandReader("a1 LOGIN bob \"my secret\"");
+
+        string tag = reader.ReadAtom();
+        reader.ExpectSpace();
+        string command = reader.ReadAtom();
+        reader.ExpectSpace();
+        string user = reader.ReadAtom();
+        reader.ExpectSpace();
+        string password = reader.ReadQuoted();
+
+        Assert.Equal("a1", tag);
+        Assert.Equal("LOGIN", command);
+        Assert.Equal("bob", user);
+        Assert.Equal("my secret", password);
+    }
 }

@@ -28,9 +28,27 @@ public class CommandReader
         return _text[start.._pos];
     }
 
+    // quoted (RFC 9051 §9): DQUOTE *QUOTED-CHAR DQUOTE.
+    // Escapes (\" and \\) are not handled yet.
     public string ReadQuoted()
     {
-        throw new NotImplementedException();
+        if (_pos >= _text.Length || _text[_pos] != '"')
+            throw new FormatException($"Expected opening quote at {_pos}");
+        int start = ++_pos;
+
+        while (_pos < _text.Length && _text[_pos] != '"')
+        {
+            if (_text[_pos] is '\r' or '\n')
+                throw new FormatException($"CR or LF inside quoted string at {_pos}");
+            _pos++;
+        }
+
+        if (_pos >= _text.Length)
+            throw new FormatException("Expected closing quote");
+
+        string value = _text[start.._pos];
+        _pos++; // step past the closing quote
+        return value;
     }
 
     // ATOM-CHAR (RFC 9051 §9): any CHAR (ASCII 1-127) except SP, CTL (0-31, 127)
