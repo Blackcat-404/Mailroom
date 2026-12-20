@@ -127,22 +127,59 @@ public class CommandReaderTests
         Assert.Equal("x", next);
     }
 
-    [Fact]
-    public void ReadsLoginWithQuotedPassword()
+    [Theory]
+    [InlineData("bob secret", "bob")]
+    [InlineData("\"my secret\"", "my secret")]
+    [InlineData("\"say \\\"hi\\\"\"", "say \"hi\"")]   // "say \"hi\""  -> say "hi"
+    [InlineData("folder] x", "folder]")]               // ] is allowed in astring, not in atom
+    [InlineData("]abc", "]abc")]
+    public void ReadAString_ReturnsAString(string input, string expected)
     {
-        var reader = new CommandReader("a1 LOGIN bob \"my secret\"");
+        var reader = new CommandReader(input);
+
+        string astring = reader.ReadAString();
+
+        Assert.Equal(expected, astring);
+    }
+
+    [Theory]
+    [InlineData(" bob")]
+    [InlineData("(bob)")]
+    [InlineData("")]
+    public void ReadAString_Throws_WhenInvalid(string input)
+    {
+        var reader = new CommandReader(input);
+
+        Assert.Throws<FormatException>(() => reader.ReadAString());
+    }
+
+    [Fact]
+    public void ReadAString_Throws_NotSupported_WhenLiteral()
+    {
+        var reader = new CommandReader("{3}");
+
+        Assert.Throws<NotSupportedException>(() => reader.ReadAString());
+    }
+
+    [Theory]
+    [InlineData("a1 LOGIN bob secret", "secret")]
+    [InlineData("a1 LOGIN \"bob\" \"my secret\"", "my secret")]
+    [InlineData("a1 LOGIN bob \"my secret\"", "my secret")]
+    public void ReadsLogin_InAnyStringForm(string input, string expectedPassword)
+    {
+        var reader = new CommandReader(input);
 
         string tag = reader.ReadAtom();
         reader.ExpectSpace();
         string command = reader.ReadAtom();
         reader.ExpectSpace();
-        string user = reader.ReadAtom();
+        string user = reader.ReadAString();
         reader.ExpectSpace();
-        string password = reader.ReadQuoted();
+        string password = reader.ReadAString();
 
         Assert.Equal("a1", tag);
         Assert.Equal("LOGIN", command);
         Assert.Equal("bob", user);
-        Assert.Equal("my secret", password);
+        Assert.Equal(expectedPassword, password);
     }
 }

@@ -30,7 +30,7 @@ public class CommandReader
         return _text[start.._pos];
     }
 
-    // quoted (RFC 9051 §9): DQUOTE *QUOTED-CHAR DQUOTE.
+    // quoted (RFC 9051 #9): DQUOTE *QUOTED-CHAR DQUOTE.
     // Inside, a backslash may only escape a quote or a backslash: \" and \\.
     public string ReadQuoted()
     {
@@ -71,8 +71,35 @@ public class CommandReader
         throw new FormatException("Expected closing quote");
     }
 
-    // ATOM-CHAR (RFC 9051 §9): any CHAR (ASCII 1-127) except SP, CTL (0-31, 127)
+    // astring (RFC 9051 #9): 1*ASTRING-CHAR / string, where string = quoted / literal.
+    // The first character decides which form the client sent.
+    public string ReadAString()
+    {
+        if (_pos >= _text.Length)
+            throw new FormatException($"Expected AString at {_pos}");
+
+        if (_text[_pos] == '"')
+            return ReadQuoted();
+        else if (IsAStringChar(_text[_pos]))
+        {
+            int start = _pos;
+            while (_pos < _text.Length && IsAStringChar(_text[_pos]))
+                _pos++;
+
+            return _text[start.._pos];
+        }
+        else if (_text[_pos] == '{')
+            throw new NotSupportedException("Literals are not supported yet");
+
+        throw new FormatException($"Unexpected character at {_pos}");
+    }
+
+    // ATOM-CHAR (RFC 9051 #9): any CHAR (ASCII 1-127) except SP, CTL (0-31, 127)
     // and the atom-specials listed in Specials.
     private static bool IsAtomChar(char c) =>
         c > ' ' && c < 127 && !Specials.Contains(c);
+
+    // ASTRING-CHAR (RFC 9051 #9): ATOM-CHAR / resp-specials, i.e. "]" is also allowed.
+    private static bool IsAStringChar(char c) =>
+        IsAtomChar(c) || c == ']';
 }
