@@ -18,6 +18,30 @@ public class CommandReader
         _pos++;
     }
 
+    // End of a command: CRLF, and nothing may follow it.
+    public void ExpectCrlf()
+    {
+        if (_pos + 1 >= _text.Length || _text[_pos] != '\r' || _text[_pos + 1] != '\n')
+            throw new FormatException($"Expected CRLF at {_pos}");
+        _pos += 2;
+
+        if (_pos != _text.Length)
+            throw new FormatException($"Unexpected data after CRLF at {_pos}");
+    }
+
+    // tag (RFC 9051 #9): 1*<any ASTRING-CHAR except "+">.
+    public string ReadTag()
+    {
+        int start = _pos;
+        while (_pos < _text.Length && IsAStringChar(_text[_pos]) && _text[_pos] != '+')
+            _pos++;
+
+        if (_pos == start)
+            throw new FormatException($"Expected tag at {_pos}");
+
+        return _text[start.._pos];
+    }
+
     public string ReadAtom()
     {
         int start = _pos;
