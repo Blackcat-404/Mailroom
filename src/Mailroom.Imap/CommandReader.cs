@@ -89,9 +89,49 @@ public class CommandReader
             return _text[start.._pos];
         }
         else if (_text[_pos] == '{')
-            throw new NotSupportedException("Literals are not supported yet");
+            return ReadLiteral();
 
         throw new FormatException($"Unexpected character at {_pos}");
+    }
+
+    // literal (RFC 9051 #9): "{" number64 ["+"] "}" CRLF *CHAR8.
+    // The non-synchronizing form {N+} is accepted; the "+" continuation
+    // for {N} is the session's job, not the parser's.
+    // Limitation: N counts octets, but this reader works on chars, so the
+    // count is only correct for ASCII. Fixed when the parser moves to bytes.
+    public string ReadLiteral()
+    {
+        if (_pos >= _text.Length || _text[_pos] != '{')
+            throw new FormatException($"Expected '{{' at {_pos}");
+        _pos++; // step past "{"
+
+        int digitsStart = _pos;
+        while (_pos < _text.Length && char.IsAsciiDigit(_text[_pos]))
+            _pos++;
+
+        if (_pos == digitsStart)
+            throw new FormatException($"Expected literal length at {_pos}");
+
+        if (!long.TryParse(_text[digitsStart.._pos], out long length))
+            throw new FormatException($"Literal length is too large at {digitsStart}");
+
+        if (_pos < _text.Length && _text[_pos] == '+')
+            _pos++; // non-synchronizing literal
+
+        if (_pos >= _text.Length || _text[_pos] != '}')
+            throw new FormatException($"Expected '}}' at {_pos}");
+        _pos++; // step past "}"
+
+        if (_pos + 1 >= _text.Length || _text[_pos] != '\r' || _text[_pos + 1] != '\n')
+            throw new FormatException($"Expected CRLF at {_pos}");
+        _pos += 2; // step past CRLF
+
+        if (length > _text.Length - _pos)
+            throw new FormatException($"Literal needs {length} chars, only {_text.Length - _pos} left");
+
+        string value = _text.Substring(_pos, (int)length);
+        _pos += (int)length;
+        return value;
     }
 
     // ATOM-CHAR (RFC 9051 #9): any CHAR (ASCII 1-127) except SP, CTL (0-31, 127)

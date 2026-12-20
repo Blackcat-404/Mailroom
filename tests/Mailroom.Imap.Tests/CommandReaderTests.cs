@@ -154,17 +154,65 @@ public class CommandReaderTests
     }
 
     [Fact]
-    public void ReadAString_Throws_NotSupported_WhenLiteral()
+    public void ReadAString_ReadsLiteral()
     {
-        var reader = new CommandReader("{3}");
+        var reader = new CommandReader("{3}\r\nbob");
 
-        Assert.Throws<NotSupportedException>(() => reader.ReadAString());
+        Assert.Equal("bob", reader.ReadAString());
+    }
+
+    [Theory]
+    [InlineData("{3}\r\nbob", "bob")]
+    [InlineData("{0}\r\n", "")]
+    [InlineData("{5}\r\na\r\nbc", "a\r\nbc")]    // CRLF inside a literal is fine
+    [InlineData("{4}\r\na\"b\\", "a\"b\\")]      // no escaping inside a literal
+    [InlineData("{3+}\r\nbob", "bob")]           // non-synchronizing literal
+    public void ReadLiteral_ReturnsContent(string input, string expected)
+    {
+        var reader = new CommandReader(input);
+
+        string value = reader.ReadLiteral();
+
+        Assert.Equal(expected, value);
+    }
+
+    [Theory]
+    [InlineData("bob")]                          // no "{"
+    [InlineData("")]
+    [InlineData("{}\r\nbob")]                    // no digits
+    [InlineData("{x}\r\nbob")]                   // not a digit
+    [InlineData("{3\r\nbob")]                    // no "}"
+    [InlineData("{3")]                           // text ends inside the length
+    [InlineData("{3}bob")]                       // no CRLF
+    [InlineData("{3}\nbob")]                     // bare LF
+    [InlineData("{3}\r")]                        // text ends inside CRLF
+    [InlineData("{5}\r\nbob")]                   // fewer chars than declared
+    [InlineData("{99999999999999999999}\r\n")]   // does not fit in a long
+    public void ReadLiteral_Throws_WhenInvalid(string input)
+    {
+        var reader = new CommandReader(input);
+
+        Assert.Throws<FormatException>(() => reader.ReadLiteral());
+    }
+
+    [Fact]
+    public void ReadLiteral_MovesPastContent()
+    {
+        var reader = new CommandReader("{9}\r\nmy secret x");
+
+        string value = reader.ReadLiteral();
+        reader.ExpectSpace();
+        string next = reader.ReadAtom();
+
+        Assert.Equal("my secret", value);
+        Assert.Equal("x", next);
     }
 
     [Theory]
     [InlineData("a1 LOGIN bob secret", "secret")]
     [InlineData("a1 LOGIN \"bob\" \"my secret\"", "my secret")]
     [InlineData("a1 LOGIN bob \"my secret\"", "my secret")]
+    [InlineData("a1 LOGIN bob {9}\r\nmy secret", "my secret")]
     public void ReadsLogin_InAnyStringForm(string input, string expectedPassword)
     {
         var reader = new CommandReader(input);
