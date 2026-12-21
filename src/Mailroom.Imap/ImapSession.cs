@@ -1,3 +1,5 @@
+using System.IO.Pipelines;
+
 namespace Mailroom.Imap;
 
 public class ImapSession
@@ -13,14 +15,14 @@ public class ImapSession
     // Sent in the greeting and in the CAPABILITY response; must stay identical in both.
     private const string Capabilities = "IMAP4rev1";
 
-    private readonly StreamReader _reader;
+    private readonly CommandFramer _framer;
     private readonly StreamWriter _writer;
 
     private SessionState _state = SessionState.NotAuthenticated;
 
     public ImapSession(Stream stream)
     {
-        _reader = new StreamReader(stream);
+        _framer = new CommandFramer(PipeReader.Create(stream));
         _writer = new StreamWriter(stream) { NewLine = "\r\n", AutoFlush = true };
     }
 
@@ -30,15 +32,15 @@ public class ImapSession
 
         while (_state != SessionState.Logout)
         {
-            string? line = await _reader.ReadLineAsync();
+            string? text = await _framer.ReadCommandAsync();
             // null: the client closed the connection.
-            if (line == null)
+            if (text == null)
                 return;
 
             Command command;
             try
             {
-                command = CommandParser.Parse(line + "\r\n");
+                command = CommandParser.Parse(text);
             }
             catch (CommandParseException ex)
             {
