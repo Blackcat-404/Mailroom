@@ -40,9 +40,9 @@ public class ImapSession
             {
                 command = CommandParser.Parse(line + "\r\n");
             }
-            catch (FormatException ex)
+            catch (CommandParseException ex)
             {
-                await _writer.WriteLineAsync($"* BAD {ex.Message}");
+                await _writer.WriteLineAsync($"{ex.Tag ?? "*"} BAD {ex.Message}");
                 continue;
             }
 

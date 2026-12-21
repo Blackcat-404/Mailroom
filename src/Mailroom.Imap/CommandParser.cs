@@ -9,23 +9,39 @@ public static class CommandParser
     {
         var reader = new CommandReader(text);
 
-        string tag = reader.ReadTag();
-        reader.ExpectSpace();
-        string name = reader.ReadAtom();
-
-        // Command names are case-insensitive (RFC 9051 #9, note 1).
-        // Invariant culture: plain ToUpper() depends on the system language.
-        Command command = name.ToUpperInvariant() switch
+        string tag;
+        try
         {
-            "CAPABILITY" => new CapabilityCommand(tag),
-            "NOOP" => new NoopCommand(tag),
-            "LOGOUT" => new LogoutCommand(tag),
-            "LOGIN" => ParseLogin(tag, reader),
-            _ => throw new FormatException($"Unknown command: {name}"),
-        };
+            tag = reader.ReadTag();
+        }
+        catch (FormatException ex)
+        {
+            throw new CommandParseException(null, ex.Message, ex);
+        }
 
-        reader.ExpectCrlf();
-        return command;
+        try
+        {
+            reader.ExpectSpace();
+            string name = reader.ReadAtom();
+
+            // Command names are case-insensitive (RFC 9051 #9, note 1).
+            // Invariant culture: plain ToUpper() depends on the system language.
+            Command command = name.ToUpperInvariant() switch
+            {
+                "CAPABILITY" => new CapabilityCommand(tag),
+                "NOOP" => new NoopCommand(tag),
+                "LOGOUT" => new LogoutCommand(tag),
+                "LOGIN" => ParseLogin(tag, reader),
+                _ => throw new FormatException($"Unknown command: {name}"),
+            };
+
+            reader.ExpectCrlf();
+            return command;
+        }
+        catch (FormatException ex)
+        {
+            throw new CommandParseException(tag, ex.Message, ex);
+        }
     }
 
     // login (RFC 9051 #9): "LOGIN" SP userid SP password, both astring.

@@ -63,6 +63,19 @@ public class CommandParserTests
     [InlineData("a1 LOGIN bob secret x\r\n")]  // extra argument
     public void Throws_WhenInvalid(string input)
     {
-        Assert.Throws<FormatException>(() => CommandParser.Parse(input));
+        Assert.Throws<CommandParseException>(() => CommandParser.Parse(input));
+    }
+
+    // The session answers "<tag> BAD" when the tag was read, "* BAD" when it was not.
+    [Theory]
+    [InlineData("a3 FOO\r\n", "a3")]             // unknown command
+    [InlineData("a1 NOOP x\r\n", "a1")]          // error after the command name
+    [InlineData("a1 LOGIN bob\r\n", "a1")]       // error inside the arguments
+    [InlineData("\r\n", null)]                   // no tag at all
+    [InlineData("+1 NOOP\r\n", null)]            // tag cannot start with "+"
+    public void Exception_CarriesTag_WhenItWasRead(string input, string? expectedTag)
+    {
+        var ex = Assert.Throws<CommandParseException>(() => CommandParser.Parse(input));
+        Assert.Equal(expectedTag, ex.Tag);
     }
 }
