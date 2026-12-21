@@ -32,7 +32,19 @@ public class ImapSession
 
         while (_state != SessionState.Logout)
         {
-            string? text = await _framer.ReadCommandAsync();
+            string? text;
+            try
+            {
+                text = await _framer.ReadCommandAsync();
+            }
+            catch (LineTooLongException ex)
+            {
+                // Where this line ends is unknown, so the stream cannot be resynchronized: report and close.
+                await _writer.WriteLineAsync($"* BAD {ex.Message}");
+                await _writer.WriteLineAsync("* BYE Closing connection");
+                return;
+            }
+
             // null: the client closed the connection.
             if (text == null)
                 return;

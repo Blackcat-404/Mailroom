@@ -62,6 +62,48 @@ public class CommandFramerTests
     }
 
     [Fact]
+    public async Task ReadsShortCommand_AfterLongLineArrivedInPieces()
+    {
+        // The long line leaves a large scan offset behind; the next command must start from zero.
+        var pipe = new Pipe();
+        var framer = new CommandFramer(pipe.Reader);
+
+        // Write before reading: the framer then scans this piece at once and remembers the offset.
+        string longLine = "a1 LOGIN bob " + new string('x', 100);
+        await WriteAsync(pipe, longLine);
+        Task<string?> read = framer.ReadCommandAsync();
+        Assert.False(read.IsCompleted);
+        await WriteAsync(pipe, "\r\n");
+        Assert.Equal(longLine + "\r\n", await read);
+
+        await WriteAsync(pipe, "a2 NOOP\r\n");
+        Assert.Equal("a2 NOOP\r\n", await framer.ReadCommandAsync());
+    }
+
+    [Fact]
+    public async Task Throws_WhenLineExceedsLimit()
+    {
+        var framer = FromText(new string('a', 70000));
+        await Assert.ThrowsAsync<LineTooLongException>(() => framer.ReadCommandAsync());
+    }
+
+    [Fact]
+    public async Task ReadsLineUnderLimit_WhenNextCommandArrivesInTheSameChunk()
+    {
+        // The limit applies to one line, not to everything buffered: 65000 + 1015 bytes together is fine.
+        // No writer threshold: by default a Pipe holds writes over 64 KiB until the reader catches up.
+        var pipe = new Pipe(new PipeOptions(pauseWriterThreshold: 0));
+        var framer = new CommandFramer(pipe.Reader);
+
+        string first = "a1 LOGIN bob " + new string('x', 65000 - 15) + "\r\n";
+        string second = "a2 LOGIN bob " + new string('y', 1000) + "\r\n";
+        await WriteAsync(pipe, first + second);
+
+        Assert.Equal(first, await framer.ReadCommandAsync());
+        Assert.Equal(second, await framer.ReadCommandAsync());
+    }
+
+    [Fact]
     public async Task BareLf_IsNotALineEnd()
     {
         var framer = FromText("a1 NOOP\na2 NOOP\r\n");
