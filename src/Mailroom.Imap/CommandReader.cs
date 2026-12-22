@@ -119,11 +119,24 @@ public class CommandReader
     }
 
     // literal (RFC 9051 #9): "{" number64 ["+"] "}" CRLF *CHAR8.
-    // The non-synchronizing form {N+} is accepted; the "+" continuation
-    // for {N} is the session's job, not the parser's.
-    // Limitation: N counts octets, but this reader works on chars, so the
-    // count is only correct for ASCII. Fixed when the parser moves to bytes.
+    // The "+" continuation for {N} is the framer's job, not the parser's:
+    // by the time the parser runs, the whole command has arrived.
+    // N counts octets; the framer decodes bytes as Latin1 (one char per byte), so chars match.
     public string ReadLiteral()
+    {
+        (long length, _) = ReadLiteralHeader();
+
+        if (length > _text.Length - _pos)
+            throw new FormatException($"Literal needs {length} chars, only {_text.Length - _pos} left");
+
+        string value = _text.Substring(_pos, (int)length);
+        _pos += (int)length;
+        return value;
+    }
+
+    // The part of a literal before its data: "{" number64 ["+"] "}" CRLF.
+    // Shared by ReadLiteral and CommandFramer, which sees the header before the data arrives.
+    public (long Length, bool NonSync) ReadLiteralHeader()
     {
         if (_pos >= _text.Length || _text[_pos] != '{')
             throw new FormatException($"Expected '{{' at {_pos}");
@@ -139,8 +152,12 @@ public class CommandReader
         if (!long.TryParse(_text[digitsStart.._pos], out long length))
             throw new FormatException($"Literal length is too large at {digitsStart}");
 
+        bool nonSync = false;
         if (_pos < _text.Length && _text[_pos] == '+')
+        {
+            nonSync = true;
             _pos++; // non-synchronizing literal
+        }
 
         if (_pos >= _text.Length || _text[_pos] != '}')
             throw new FormatException($"Expected '}}' at {_pos}");
@@ -150,12 +167,7 @@ public class CommandReader
             throw new FormatException($"Expected CRLF at {_pos}");
         _pos += 2; // step past CRLF
 
-        if (length > _text.Length - _pos)
-            throw new FormatException($"Literal needs {length} chars, only {_text.Length - _pos} left");
-
-        string value = _text.Substring(_pos, (int)length);
-        _pos += (int)length;
-        return value;
+        return (length, nonSync);
     }
 
     // ATOM-CHAR (RFC 9051 #9): any CHAR (ASCII 1-127) except SP, CTL (0-31, 127)

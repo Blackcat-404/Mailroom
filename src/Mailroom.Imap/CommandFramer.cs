@@ -6,21 +6,71 @@ using System.Text;
 namespace Mailroom.Imap;
 
 // Cuts the incoming byte stream into complete commands for CommandParser.
+// A command is one or more lines; a line ending in a literal header {N} is followed
+// by N bytes of data and then the rest of the command.
 public class CommandFramer
 {
     // RFC 7162 #4 asks clients to keep command lines near 8192 octets; this leaves ample room.
-    // Guards memory: a client must not make us buffer an endless line.
+    // Counts all lines of one command, literals excluded. Guards memory against endless lines.
     private const int MaxLineLength = 65536;
 
+    // Total of all literal data in one command. Checked before the "+" continuation,
+    // so a client announcing {4000000000} never gets to send it.
+    private const long MaxLiteralSize = 1024 * 1024;
+
     private readonly PipeReader _reader;
+
+    // Asks the client to send the data of a synchronizing literal {N}. What to send is the session's business.
+    private readonly Func<Task> _requestContinuation;
 
     // How many bytes at the start of the buffer are already known to contain no CRLF.
     private long _scanned;
 
-    public CommandFramer(PipeReader reader) => _reader = reader;
+    public CommandFramer(PipeReader reader, Func<Task> requestContinuation)
+    {
+        _reader = reader;
+        _requestContinuation = requestContinuation;
+    }
 
     // Returns one command including its final CRLF, or null when the client has closed the connection.
     public async Task<string?> ReadCommandAsync()
+    {
+        var command = new StringBuilder();
+        long lineBytes = 0;
+        long literalBytes = 0;
+
+        while (true)
+        {
+            string? line = await ReadLineAsync(MaxLineLength - lineBytes);
+            if (line == null)
+                return null;
+
+            lineBytes += line.Length;
+            if (lineBytes > MaxLineLength)
+                throw new LineTooLongException($"Command line exceeds {MaxLineLength} bytes");
+            command.Append(line);
+
+            if (!TryGetLiteralLength(line, out long length, out bool nonSync))
+                return command.ToString();
+
+            // Compared this way round, so a huge N cannot overflow the sum.
+            if (length > MaxLiteralSize - literalBytes)
+                throw new LiteralTooLargeException($"Literals exceed {MaxLiteralSize} bytes");
+            literalBytes += length;
+
+            // {N+} (non-synchronizing): the client sends the data without waiting for us.
+            if (!nonSync)
+                await _requestContinuation();
+
+            string? literal = await ReadLiteralAsync(length);
+            if (literal == null)
+                return null;
+            command.Append(literal);
+        }
+    }
+
+    // Reads up to and including the next CRLF, or null when the client has closed the connection.
+    private async Task<string?> ReadLineAsync(long limit)
     {
         while (true)
         {
@@ -31,13 +81,13 @@ public class CommandFramer
             {
                 // The line is copied into a string, so the buffer may be released now.
                 _reader.AdvanceTo(afterLine);
-                // The buffer now starts at the next command, which nobody has scanned yet.
+                // The buffer now starts with bytes nobody has scanned yet.
                 _scanned = 0;
                 return line;
             }
 
             // No CRLF, so the whole buffer is the unfinished line.
-            if (buffer.Length > MaxLineLength)
+            if (buffer.Length > limit)
                 throw new LineTooLongException($"Command line exceeds {MaxLineLength} bytes");
 
             // Keep the last byte for the next search: it may be a CR whose LF arrives in the next piece.
@@ -52,8 +102,35 @@ public class CommandFramer
         }
     }
 
+    // Reads exactly length bytes, CRLFs included, or null when the client has closed the connection.
+    private async Task<string?> ReadLiteralAsync(long length)
+    {
+        if (length == 0)
+            return "";
+
+        while (true)
+        {
+            ReadResult result = await _reader.ReadAsync();
+            ReadOnlySequence<byte> buffer = result.Buffer;
+
+            if (buffer.Length >= length)
+            {
+                ReadOnlySequence<byte> data = buffer.Slice(0, length);
+                string literal = Encoding.Latin1.GetString(data);
+                _reader.AdvanceTo(data.End);
+                return literal;
+            }
+
+            // Not all data yet: keep it and wait for more.
+            _reader.AdvanceTo(buffer.Start, buffer.End);
+
+            if (result.IsCompleted)
+                return null;
+        }
+    }
+
     // Finds the first CRLF and returns everything up to and including it.
-    // Separate from ReadCommandAsync because SequenceReader is a ref struct and does not mix with await.
+    // Separate from the async methods because SequenceReader is a ref struct and does not mix with await.
     private static bool TryReadLine(ReadOnlySequence<byte> buffer, long scanned, [NotNullWhen(true)] out string? line, out SequencePosition afterLine)
     {
         var reader = new SequenceReader<byte>(buffer);
@@ -70,5 +147,32 @@ public class CommandFramer
         // equals its char count in the parser. Non-ASCII text is garbled until the parser works on bytes.
         line = Encoding.Latin1.GetString(buffer.Slice(buffer.Start, afterLine));
         return true;
+    }
+
+    // Does the line end with a literal header {N} or {N+}? Its "{" is the last one in the line:
+    // only digits, "+", "}" and CRLF may follow it.
+    private static bool TryGetLiteralLength(string line, out long length, out bool nonSync)
+    {
+        length = 0;
+        nonSync = false;
+
+        // Cheap filter: almost every command fails here. Ordinal, because the default comparison is culture-sensitive.
+        if (!line.EndsWith("}\r\n", StringComparison.Ordinal))
+            return false;
+
+        int start = line.LastIndexOf('{');
+        if (start < 0)
+            return false;
+
+        try
+        {
+            (length, nonSync) = new CommandReader(line[start..]).ReadLiteralHeader();
+            return true;
+        }
+        catch (FormatException)
+        {
+            // Not a literal header after all. The parser will report the error with the command's tag.
+            return false;
+        }
     }
 }

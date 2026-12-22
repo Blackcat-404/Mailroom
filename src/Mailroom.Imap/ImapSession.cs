@@ -22,8 +22,8 @@ public class ImapSession
 
     public ImapSession(Stream stream)
     {
-        _framer = new CommandFramer(PipeReader.Create(stream));
         _writer = new StreamWriter(stream) { NewLine = "\r\n", AutoFlush = true };
+        _framer = new CommandFramer(PipeReader.Create(stream), () => _writer.WriteLineAsync("+ Ready for literal data"));
     }
 
     public async Task RunAsync()
@@ -37,9 +37,9 @@ public class ImapSession
             {
                 text = await _framer.ReadCommandAsync();
             }
-            catch (LineTooLongException ex)
+            catch (Exception ex) when (ex is LineTooLongException or LiteralTooLargeException)
             {
-                // Where this line ends is unknown, so the stream cannot be resynchronized: report and close.
+                // Where this command ends is unknown, so the stream cannot be resynchronized: report and close.
                 await _writer.WriteLineAsync($"* BAD {ex.Message}");
                 await _writer.WriteLineAsync("* BYE Closing connection");
                 return;

@@ -195,6 +195,28 @@ public class CommandReaderTests
         Assert.Throws<FormatException>(() => reader.ReadLiteral());
     }
 
+    [Theory]
+    [InlineData("{6}\r\n", 6, false)]
+    [InlineData("{6+}\r\n", 6, true)]
+    [InlineData("{0}\r\n", 0, false)]
+    [InlineData("{4000000000}\r\n", 4000000000, false)]   // no data needed: only the header is read
+    public void ReadLiteralHeader_ReturnsLengthAndForm(string input, long length, bool nonSync)
+    {
+        var reader = new CommandReader(input);
+        Assert.Equal((length, nonSync), reader.ReadLiteralHeader());
+    }
+
+    [Theory]
+    [InlineData("x{6}\r\n")]     // reads from the current position, does not search
+    [InlineData("{6}")]           // no CRLF
+    [InlineData("{6} \r\n")]     // something between "}" and CRLF
+    [InlineData("{+}\r\n")]      // no digits
+    public void ReadLiteralHeader_Throws_WhenInvalid(string input)
+    {
+        var reader = new CommandReader(input);
+        Assert.Throws<FormatException>(() => reader.ReadLiteralHeader());
+    }
+
     [Fact]
     public void ReadLiteral_MovesPastContent()
     {
