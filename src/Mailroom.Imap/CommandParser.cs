@@ -32,6 +32,7 @@ public static class CommandParser
                 "NOOP" => new NoopCommand(tag),
                 "LOGOUT" => new LogoutCommand(tag),
                 "LOGIN" => ParseLogin(tag, reader),
+                "SELECT" => ParseSelect(tag, reader),
                 _ => throw new FormatException($"Unknown command: {name}"),
             };
 
@@ -52,5 +53,19 @@ public static class CommandParser
         reader.ExpectSpace();
         string password = reader.ReadAString();
         return new LoginCommand(tag, user, password);
+    }
+
+    // select (RFC 9051 #9): "SELECT" SP mailbox.
+    private static SelectCommand ParseSelect(string tag, CommandReader reader)
+    {
+        reader.ExpectSpace();
+        return new SelectCommand(tag, ParseMailbox(reader));
+    }
+
+    // mailbox (RFC 9051 #9): "INBOX" / astring. INBOX is case-insensitive, other names are kept as they are.
+    private static string ParseMailbox(CommandReader reader)
+    {
+        string name = reader.ReadAString();
+        return name.Equals("INBOX", StringComparison.OrdinalIgnoreCase) ? "INBOX" : name;
     }
 }

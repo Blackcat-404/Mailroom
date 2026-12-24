@@ -16,18 +16,26 @@ public class ImapSession
     // Sent in the greeting and in the CAPABILITY response; must stay identical in both.
     private const string Capabilities = "IMAP4rev1";
 
+    private const string SystemFlags = @"\Answered \Flagged \Deleted \Seen \Draft";
+
     private readonly CommandFramer _framer;
     private readonly StreamWriter _writer;
     private readonly IImapAuthenticator _authenticator;
+    private readonly IMailStore _store;
 
     private SessionState _state = SessionState.NotAuthenticated;
 
-    // Set by a successful LOGIN; the mail store will need it to know whose mailbox to open.
+    // Set by a successful LOGIN: tells the store whose mailbox to open.
     private ImapUser? _user;
 
-    public ImapSession(Stream stream, IImapAuthenticator authenticator)
+    // The selected mailbox as this client knows it; null unless the state is Selected.
+    // A message's sequence number is its position here, not in the store.
+    private MailboxSnapshot? _mailbox;
+
+    public ImapSession(Stream stream, IImapAuthenticator authenticator, IMailStore store)
     {
         _authenticator = authenticator;
+        _store = store;
         _writer = new StreamWriter(stream) { NewLine = "\r\n", AutoFlush = true };
         _framer = new CommandFramer(PipeReader.Create(stream), () => _writer.WriteLineAsync("+ Ready for literal data"));
     }
@@ -84,6 +92,9 @@ public class ImapSession
                 case LoginCommand c:
                     await HandleLoginAsync(c);
                     break;
+                case SelectCommand c:
+                    await HandleSelectAsync(c);
+                    break;
                 default:
                     // The parser returned a command this switch does not handle: a bug in Mailroom, not in the client.
                     throw new InvalidOperationException($"No handler for {command.GetType().Name}");
@@ -124,6 +135,73 @@ public class ImapSession
         _user = user;
         _state = SessionState.Authenticated;
         await _writer.WriteLineAsync($"{login.Tag} OK LOGIN completed");
+    }
+
+    private async Task HandleSelectAsync(SelectCommand select)
+    {
+        // RFC 9051 #9, command-auth: valid only in Authenticated or Selected state.
+        if (_state is not (SessionState.Authenticated or SessionState.Selected))
+        {
+            await _writer.WriteLineAsync($"{select.Tag} BAD Log in first");
+            return;
+        }
+
+        // RFC 9051 #6.3.2: the previous mailbox is closed first, even if opening the new one then fails.
+        if (_state == SessionState.Selected)
+        {
+            _mailbox = null;
+            _state = SessionState.Authenticated;
+            await _writer.WriteLineAsync("* OK [CLOSED] Previous mailbox closed");
+        }
+
+        MailboxSnapshot? mailbox;
+        try
+        {
+            // Authenticated state means LOGIN has set _user.
+            mailbox = await _store.OpenAsync(_user!, DecodeUtf8(select.Mailbox), CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            // Foreign code, so anything may come out. The details go to the log, not to the client.
+            Console.Error.WriteLine($"Mail store failed: {ex}");
+            await _writer.WriteLineAsync($"{select.Tag} NO [UNAVAILABLE] Mailbox is temporarily unavailable");
+            return;
+        }
+
+        if (mailbox == null)
+        {
+            // The name is not echoed: sent as a literal, it may contain CRLF and forge a response line.
+            await _writer.WriteLineAsync($"{select.Tag} NO [NONEXISTENT] No such mailbox");
+            return;
+        }
+
+        _mailbox = mailbox;
+        _state = SessionState.Selected;
+
+        await _writer.WriteLineAsync($"* FLAGS ({SystemFlags})");
+        await _writer.WriteLineAsync($"* OK [PERMANENTFLAGS ({SystemFlags})] Flags permitted");
+        await _writer.WriteLineAsync($"* {mailbox.Messages.Count} EXISTS");
+        // Required by IMAP4rev1 (RFC 3501 #6.3.1), removed in rev2. Mailroom does not track \Recent.
+        await _writer.WriteLineAsync("* 0 RECENT");
+        // Also IMAP4rev1 only: sequence number of the first unseen message, if there is one.
+        int unseen = FindFirstUnseen(mailbox.Messages);
+        if (unseen > 0)
+            await _writer.WriteLineAsync($"* OK [UNSEEN {unseen}] First unseen message");
+        await _writer.WriteLineAsync($"* OK [UIDVALIDITY {mailbox.UidValidity}] UIDs valid");
+        await _writer.WriteLineAsync($"* OK [UIDNEXT {mailbox.UidNext}] Predicted next UID");
+        await _writer.WriteLineAsync($"{select.Tag} OK [READ-WRITE] SELECT completed");
+    }
+
+    // Returns a sequence number (they start from 1), or 0 when every message is seen.
+    private static int FindFirstUnseen(IReadOnlyList<MessageInfo> messages)
+    {
+        for (int i = 0; i < messages.Count; i++)
+        {
+            // Flag names are case-insensitive.
+            if (!messages[i].Flags.Contains(@"\Seen", StringComparer.OrdinalIgnoreCase))
+                return i + 1;
+        }
+        return 0;
     }
 
     // CommandFramer turns every byte into one Latin1 char; restore the bytes and read them as UTF-8.

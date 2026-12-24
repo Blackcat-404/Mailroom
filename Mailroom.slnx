@@ -4,6 +4,7 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Mailroom.Imap/Mailroom.Imap.csproj" />
+    <Project Path="src/Mailroom.Testing/Mailroom.Testing.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Mailroom.Imap.Tests/Mailroom.Imap.Tests.csproj" />

@@ -10,3 +10,5 @@ public record NoopCommand(string Tag) : Command(Tag);
 public record LogoutCommand(string Tag) : Command(Tag);
 
 public record LoginCommand(string Tag, string User, string Password) : Command(Tag);
+
+public record SelectCommand(string Tag, string Mailbox) : Command(Tag);

@@ -7,11 +7,13 @@ public class ImapServer
 {
     private readonly IPEndPoint _endPoint;
     private readonly IImapAuthenticator _authenticator;
+    private readonly IMailStore _store;
 
-    public ImapServer(IPEndPoint endPoint, IImapAuthenticator authenticator)
+    public ImapServer(IPEndPoint endPoint, IImapAuthenticator authenticator, IMailStore store)
     {
         _endPoint = endPoint;
         _authenticator = authenticator;
+        _store = store;
     }
 
     public async Task RunAsync()
@@ -35,7 +37,7 @@ public class ImapServer
         {
             try
             {
-                await new ImapSession(client.GetStream(), _authenticator).RunAsync();
+                await new ImapSession(client.GetStream(), _authenticator, _store).RunAsync();
             }
             catch (IOException)
             {

@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Mailroom.Imap\Mailroom.Imap.csproj" />
+    <ProjectReference Include="..\..\src\Mailroom.Testing\Mailroom.Testing.csproj" />
   </ItemGroup>
 
 </Project>

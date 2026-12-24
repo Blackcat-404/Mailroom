@@ -61,9 +61,23 @@ public class CommandParserTests
     [InlineData("a1  NOOP\r\n")]               // two spaces
     [InlineData("a1 LOGIN bob\r\n")]           // missing password
     [InlineData("a1 LOGIN bob secret x\r\n")]  // extra argument
+    [InlineData("a1 SELECT\r\n")]              // missing mailbox
+    [InlineData("a1 SELECT a b\r\n")]          // extra argument
     public void Throws_WhenInvalid(string input)
     {
         Assert.Throws<CommandParseException>(() => CommandParser.Parse(input));
+    }
+
+    [Theory]
+    [InlineData("a1 SELECT INBOX\r\n", "INBOX")]
+    [InlineData("a1 select inBox\r\n", "INBOX")]              // INBOX in any case
+    [InlineData("a1 SELECT \"inbox\"\r\n", "INBOX")]          // also when quoted
+    [InlineData("a1 SELECT Drafts\r\n", "Drafts")]           // other names keep their case
+    [InlineData("a1 SELECT \"My Folder\"\r\n", "My Folder")]
+    [InlineData("a1 SELECT {9}\r\nMy Folder\r\n", "My Folder")]
+    public void Parses_Select(string input, string mailbox)
+    {
+        Assert.Equal(new SelectCommand("a1", mailbox), CommandParser.Parse(input));
     }
 
     // The session answers "<tag> BAD" when the tag was read, "* BAD" when it was not.
