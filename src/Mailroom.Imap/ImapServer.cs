@@ -6,8 +6,13 @@ namespace Mailroom.Imap;
 public class ImapServer
 {
     private readonly IPEndPoint _endPoint;
+    private readonly IImapAuthenticator _authenticator;
 
-    public ImapServer(IPEndPoint endPoint) => _endPoint = endPoint;
+    public ImapServer(IPEndPoint endPoint, IImapAuthenticator authenticator)
+    {
+        _endPoint = endPoint;
+        _authenticator = authenticator;
+    }
 
     public async Task RunAsync()
     {
@@ -24,13 +29,13 @@ public class ImapServer
 
     // Nobody awaits this task, so an exception escaping it would be lost silently.
     // This is the last place that can see it, hence the catch-all at the end.
-    private static async Task HandleClientAsync(TcpClient client)
+    private async Task HandleClientAsync(TcpClient client)
     {
         using (client)
         {
             try
             {
-                await new ImapSession(client.GetStream()).RunAsync();
+                await new ImapSession(client.GetStream(), _authenticator).RunAsync();
             }
             catch (IOException)
             {

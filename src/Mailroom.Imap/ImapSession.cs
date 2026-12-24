@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Text;
 
 namespace Mailroom.Imap;
 
@@ -17,11 +18,16 @@ public class ImapSession
 
     private readonly CommandFramer _framer;
     private readonly StreamWriter _writer;
+    private readonly IImapAuthenticator _authenticator;
 
     private SessionState _state = SessionState.NotAuthenticated;
 
-    public ImapSession(Stream stream)
+    // Set by a successful LOGIN; the mail store will need it to know whose mailbox to open.
+    private ImapUser? _user;
+
+    public ImapSession(Stream stream, IImapAuthenticator authenticator)
     {
+        _authenticator = authenticator;
         _writer = new StreamWriter(stream) { NewLine = "\r\n", AutoFlush = true };
         _framer = new CommandFramer(PipeReader.Create(stream), () => _writer.WriteLineAsync("+ Ready for literal data"));
     }
@@ -76,8 +82,7 @@ public class ImapSession
                     _state = SessionState.Logout;
                     break;
                 case LoginCommand c:
-                    // NO = refused, so the state does not change. The real check comes with the authenticator.
-                    await _writer.WriteLineAsync($"{c.Tag} NO LOGIN not implemented");
+                    await HandleLoginAsync(c);
                     break;
                 default:
                     // The parser returned a command this switch does not handle: a bug in Mailroom, not in the client.
@@ -85,4 +90,44 @@ public class ImapSession
             }
         }
     }
+
+    private async Task HandleLoginAsync(LoginCommand login)
+    {
+        // RFC 9051 #9, command-nonauth: valid only in Not Authenticated state.
+        if (_state != SessionState.NotAuthenticated)
+        {
+            await _writer.WriteLineAsync($"{login.Tag} BAD Already logged in");
+            return;
+        }
+
+        ImapUser? user;
+        try
+        {
+            user = await _authenticator.AuthenticateAsync(
+                DecodeUtf8(login.User), DecodeUtf8(login.Password), CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            // Foreign code, so anything may come out. The details go to the log, not to the client.
+            Console.Error.WriteLine($"Authenticator failed: {ex}");
+            await _writer.WriteLineAsync($"{login.Tag} NO [UNAVAILABLE] Authentication is temporarily unavailable");
+            return;
+        }
+
+        if (user == null)
+        {
+            // The same answer for an unknown user and a wrong password: do not reveal which names exist.
+            await _writer.WriteLineAsync($"{login.Tag} NO [AUTHENTICATIONFAILED] Authentication failed");
+            return;
+        }
+
+        _user = user;
+        _state = SessionState.Authenticated;
+        await _writer.WriteLineAsync($"{login.Tag} OK LOGIN completed");
+    }
+
+    // CommandFramer turns every byte into one Latin1 char; restore the bytes and read them as UTF-8.
+    // Not needed once the parser works on bytes.
+    private static string DecodeUtf8(string latin1) =>
+        Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(latin1));
 }
