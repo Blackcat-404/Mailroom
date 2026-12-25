@@ -170,6 +170,48 @@ public class CommandReader
         return (length, nonSync);
     }
 
+    // sequence-set (RFC 9051 #9): ranges and single values separated by commas, e.g. 1:5,7,10:*.
+    // "$" (the result of the last SEARCH) is not supported, because SEARCH is not.
+    public List<UidRange> ReadUidSet()
+    {
+        var ranges = new List<UidRange> { ReadUidRange() };
+        while (TrySkip(','))
+            ranges.Add(ReadUidRange());
+        return ranges;
+    }
+
+    private UidRange ReadUidRange()
+    {
+        uint? first = ReadUidOrStar();
+        uint? last = TrySkip(':') ? ReadUidOrStar() : first;
+        return new UidRange(first, last);
+    }
+
+    // seq-number (RFC 9051 #9): nz-number / "*". Returns null for "*".
+    private uint? ReadUidOrStar()
+    {
+        if (TrySkip('*'))
+            return null;
+
+        int start = _pos;
+        while (_pos < _text.Length && char.IsAsciiDigit(_text[_pos]))
+            _pos++;
+
+        // nz-number: 32 bits, no leading zero, which also rules out 0 itself.
+        if (_pos == start || _text[start] == '0' || !uint.TryParse(_text[start.._pos], out uint uid))
+            throw new FormatException($"Expected UID at {start}");
+        return uid;
+    }
+
+    // Steps past the character if it comes next; otherwise stays where it is.
+    private bool TrySkip(char expected)
+    {
+        if (_pos >= _text.Length || _text[_pos] != expected)
+            return false;
+        _pos++;
+        return true;
+    }
+
     // ATOM-CHAR (RFC 9051 #9): any CHAR (ASCII 1-127) except SP, CTL (0-31, 127)
     // and the atom-specials listed in Specials.
     private static bool IsAtomChar(char c) =>

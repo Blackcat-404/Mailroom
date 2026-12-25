@@ -208,7 +208,7 @@ public class CommandReaderTests
 
     [Theory]
     [InlineData("x{6}\r\n")]     // reads from the current position, does not search
-    [InlineData("{6}")]           // no CRLF
+    [InlineData("{6}")]          // no CRLF
     [InlineData("{6} \r\n")]     // something between "}" and CRLF
     [InlineData("{+}\r\n")]      // no digits
     public void ReadLiteralHeader_Throws_WhenInvalid(string input)
@@ -251,5 +251,50 @@ public class CommandReaderTests
         Assert.Equal("LOGIN", command);
         Assert.Equal("bob", user);
         Assert.Equal(expectedPassword, password);
+    }
+
+    // null stands for "*".
+    public static TheoryData<string, UidRange[]> UidSets => new()
+    {
+        { "7", [new(7, 7)] },
+        { "1:5", [new(1, 5)] },
+        { "4:2", [new(4, 2)] },     // order is kept, Contains deals with it
+        { "*", [new(null, null)] },
+        { "10:*", [new(10, null)] },
+        { "*:4", [new(null, 4)] },
+        { "4294967295", [new(uint.MaxValue, uint.MaxValue)] },
+        { "1:5,7,10:*", [new(1, 5), new(7, 7), new(10, null)] },
+    };
+
+    [Theory]
+    [MemberData(nameof(UidSets))]
+    public void ReadUidSet_ReturnsRanges(string input, UidRange[] expected)
+    {
+        Assert.Equal(expected, new CommandReader(input).ReadUidSet());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("0")]            // UIDs start from 1
+    [InlineData("07")]           // no leading zeros
+    [InlineData("4294967296")]   // does not fit into 32 bits
+    [InlineData("1:")]
+    [InlineData(":5")]
+    [InlineData("1,")]
+    [InlineData(",1")]
+    [InlineData("1,,2")]
+    [InlineData("$")]
+    public void ReadUidSet_Throws_WhenInvalid(string input)
+    {
+        Assert.Throws<FormatException>(() => new CommandReader(input).ReadUidSet());
+    }
+
+    [Fact]
+    public void ReadUidSet_StopsAfterTheSet()
+    {
+        var reader = new CommandReader("1:5,7 FLAGS");
+        reader.ReadUidSet();
+        reader.ExpectSpace();
+        Assert.Equal("FLAGS", reader.ReadAtom());
     }
 }
