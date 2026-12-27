@@ -203,8 +203,27 @@ public class CommandReader
         return uid;
     }
 
+    // A FETCH item or section name: letters, digits and dots. ReadAtom does not fit here:
+    // "[" is an ATOM-CHAR, so it would swallow BODY.PEEK[HEADER.FIELDS as one atom.
+    public string ReadFetchName()
+    {
+        int start = _pos;
+        while (_pos < _text.Length && (char.IsAsciiLetterOrDigit(_text[_pos]) || _text[_pos] == '.'))
+            _pos++;
+
+        if (_pos == start)
+            throw new FormatException($"Expected fetch item at {_pos}");
+        return _text[start.._pos];
+    }
+
+    public void Expect(char expected)
+    {
+        if (!TrySkip(expected))
+            throw new FormatException($"Expected '{expected}' at {_pos}");
+    }
+
     // Steps past the character if it comes next; otherwise stays where it is.
-    private bool TrySkip(char expected)
+    public bool TrySkip(char expected)
     {
         if (_pos >= _text.Length || _text[_pos] != expected)
             return false;

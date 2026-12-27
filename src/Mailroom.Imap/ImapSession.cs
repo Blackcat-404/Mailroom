@@ -95,6 +95,9 @@ public class ImapSession
                 case SelectCommand c:
                     await HandleSelectAsync(c);
                     break;
+                case UidFetchCommand c:
+                    await _writer.WriteLineAsync($"{c.Tag} NO UID FETCH not implemented");
+                    break;
                 default:
                     // The parser returned a command this switch does not handle: a bug in Mailroom, not in the client.
                     throw new InvalidOperationException($"No handler for {command.GetType().Name}");

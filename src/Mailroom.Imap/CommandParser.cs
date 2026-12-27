@@ -33,6 +33,7 @@ public static class CommandParser
                 "LOGOUT" => new LogoutCommand(tag),
                 "LOGIN" => ParseLogin(tag, reader),
                 "SELECT" => ParseSelect(tag, reader),
+                "UID" => ParseUid(tag, reader),
                 _ => throw new FormatException($"Unknown command: {name}"),
             };
 
@@ -60,6 +61,26 @@ public static class CommandParser
     {
         reader.ExpectSpace();
         return new SelectCommand(tag, ParseMailbox(reader));
+    }
+
+    // uid (RFC 9051 #9): "UID" SP followed by a command that takes UIDs instead of sequence numbers.
+    private static UidFetchCommand ParseUid(string tag, CommandReader reader)
+    {
+        reader.ExpectSpace();
+        string name = reader.ReadAtom();
+        return name.ToUpperInvariant() switch
+        {
+            "FETCH" => ParseUidFetch(tag, reader),
+            _ => throw new FormatException($"Unknown command: UID {name}"),
+        };
+    }
+
+    private static UidFetchCommand ParseUidFetch(string tag, CommandReader reader)
+    {
+        reader.ExpectSpace();
+        List<UidRange> uids = reader.ReadUidSet();
+        reader.ExpectSpace();
+        return new UidFetchCommand(tag, uids, FetchItemParser.ParseItems(reader));
     }
 
     // mailbox (RFC 9051 #9): "INBOX" / astring. INBOX is case-insensitive, other names are kept as they are.
