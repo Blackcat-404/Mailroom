@@ -62,7 +62,7 @@ public class InMemoryMailStore : IMailStore
     }
 
     /// <inheritdoc/>
-    public Task<MailboxSnapshot?> OpenAsync(ImapUser user, string mailbox, CancellationToken cancellationToken)
+    public Task<MailboxSnapshot?> OpenAsync(IImapUser user, string mailbox, CancellationToken cancellationToken)
     {
         lock (_lock)
         {

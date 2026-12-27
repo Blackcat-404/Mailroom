@@ -14,5 +14,5 @@ public interface IImapAuthenticator
     /// <param name="password">Password as sent by the client.</param>
     /// <param name="cancellationToken">Signals that the result is no longer needed.</param>
     /// <returns>The user, or null when the name or password is wrong.</returns>
-    Task<ImapUser?> AuthenticateAsync(string userName, string password, CancellationToken cancellationToken);
+    Task<IImapUser?> AuthenticateAsync(string userName, string password, CancellationToken cancellationToken);
 }

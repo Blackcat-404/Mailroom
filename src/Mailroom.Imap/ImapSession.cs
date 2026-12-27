@@ -39,7 +39,7 @@ public class ImapSession
     /// <summary>
     /// Set by a successful LOGIN: tells the store whose mailbox to open.
     /// </summary>
-    private ImapUser? _user;
+    private IImapUser? _user;
 
     /// <summary>
     /// The selected mailbox as this client knows it; null unless the state is Selected.
@@ -142,7 +142,7 @@ public class ImapSession
             return;
         }
 
-        ImapUser? user;
+        IImapUser? user;
         try
         {
             user = await _authenticator.AuthenticateAsync(

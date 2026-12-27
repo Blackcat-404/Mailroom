@@ -14,5 +14,5 @@ public interface IMailStore
     /// <param name="mailbox">Mailbox name. INBOX always arrives in upper case; how other names compare is up to the store.</param>
     /// <param name="cancellationToken">Signals that the result is no longer needed.</param>
     /// <returns>The mailbox, or null when the user has no such mailbox.</returns>
-    Task<MailboxSnapshot?> OpenAsync(ImapUser user, string mailbox, CancellationToken cancellationToken);
+    Task<MailboxSnapshot?> OpenAsync(IImapUser user, string mailbox, CancellationToken cancellationToken);
 }

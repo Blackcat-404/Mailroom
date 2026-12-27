@@ -1,11 +1,12 @@
 using Mailroom.Imap;
+using Mailroom.Testing;
 
 // One hard-coded user. A real implementation would ask a database and compare password hashes.
 public class SampleAuthenticator : IImapAuthenticator
 {
-    public Task<ImapUser?> AuthenticateAsync(string userName, string password, CancellationToken cancellationToken)
+    public Task<IImapUser?> AuthenticateAsync(string userName, string password, CancellationToken cancellationToken)
     {
-        ImapUser? user = userName == "bob" && password == "secret" ? new ImapUser("bob") : null;
+        IImapUser? user = userName == "bob" && password == "secret" ? new InMemoryUser("bob") : null;
         return Task.FromResult(user);
     }
 }

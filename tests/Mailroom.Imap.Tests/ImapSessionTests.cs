@@ -11,22 +11,22 @@ public class ImapSessionTests
     {
         public int Calls { get; private set; }
 
-        public Task<ImapUser?> AuthenticateAsync(string userName, string password, CancellationToken cancellationToken)
+        public Task<IImapUser?> AuthenticateAsync(string userName, string password, CancellationToken cancellationToken)
         {
             Calls++;
             return (userName, password) switch
             {
-                ("bob", "secret") or ("bob", "пароль") => Task.FromResult<ImapUser?>(new ImapUser("bob")),
+                ("bob", "secret") or ("bob", "пароль") => Task.FromResult<IImapUser?>(new InMemoryUser("bob")),
                 // IOException on purpose: it must not be mistaken for a broken client connection.
                 ("broken", _) => throw new IOException("database is down"),
-                _ => Task.FromResult<ImapUser?>(null),
+                _ => Task.FromResult<IImapUser?>(null),
             };
         }
     }
 
     private class BrokenStore : IMailStore
     {
-        public Task<MailboxSnapshot?> OpenAsync(ImapUser user, string mailbox, CancellationToken cancellationToken) =>
+        public Task<MailboxSnapshot?> OpenAsync(IImapUser user, string mailbox, CancellationToken cancellationToken) =>
             throw new IOException("disk is gone");
     }
 
