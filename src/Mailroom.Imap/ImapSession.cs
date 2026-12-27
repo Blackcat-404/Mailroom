@@ -3,8 +3,14 @@ using System.Text;
 
 namespace Mailroom.Imap;
 
+/// <summary>
+/// The conversation with one client: reads commands, checks whether the state allows them and answers.
+/// </summary>
 public class ImapSession
 {
+    /// <summary>
+    /// Connection states (RFC 9051 #3). The state decides which commands are allowed.
+    /// </summary>
     private enum SessionState
     {
         NotAuthenticated,
@@ -13,9 +19,14 @@ public class ImapSession
         Logout
     }
 
-    // Sent in the greeting and in the CAPABILITY response; must stay identical in both.
+    /// <summary>
+    /// Sent in the greeting and in the CAPABILITY response; must stay identical in both.
+    /// </summary>
     private const string Capabilities = "IMAP4rev1";
 
+    /// <summary>
+    /// The flags every mailbox supports, as listed in the answer to SELECT.
+    /// </summary>
     private const string SystemFlags = @"\Answered \Flagged \Deleted \Seen \Draft";
 
     private readonly CommandFramer _framer;
@@ -25,13 +36,23 @@ public class ImapSession
 
     private SessionState _state = SessionState.NotAuthenticated;
 
-    // Set by a successful LOGIN: tells the store whose mailbox to open.
+    /// <summary>
+    /// Set by a successful LOGIN: tells the store whose mailbox to open.
+    /// </summary>
     private ImapUser? _user;
 
-    // The selected mailbox as this client knows it; null unless the state is Selected.
-    // A message's sequence number is its position here, not in the store.
+    /// <summary>
+    /// The selected mailbox as this client knows it; null unless the state is Selected.
+    /// A message's sequence number is its position here, not in the store.
+    /// </summary>
     private MailboxSnapshot? _mailbox;
 
+    /// <summary>
+    /// Creates a session; the conversation starts in <see cref="RunAsync"/>.
+    /// </summary>
+    /// <param name="stream">The connection. Any stream will do, so TLS needs no changes here.</param>
+    /// <param name="authenticator">Checks user names and passwords.</param>
+    /// <param name="store">Gives access to mail.</param>
     public ImapSession(Stream stream, IImapAuthenticator authenticator, IMailStore store)
     {
         _authenticator = authenticator;
@@ -40,6 +61,10 @@ public class ImapSession
         _framer = new CommandFramer(PipeReader.Create(stream), () => _writer.WriteLineAsync("+ Ready for literal data"));
     }
 
+    /// <summary>
+    /// Greets the client and serves its commands until it logs out or disconnects.
+    /// </summary>
+    /// <exception cref="IOException">The connection broke.</exception>
     public async Task RunAsync()
     {
         await _writer.WriteLineAsync($"* OK [CAPABILITY {Capabilities}] Mailroom ready");
@@ -105,6 +130,9 @@ public class ImapSession
         }
     }
 
+    /// <summary>
+    /// LOGIN: asks the authenticator; success moves the session to Authenticated.
+    /// </summary>
     private async Task HandleLoginAsync(LoginCommand login)
     {
         // RFC 9051 #9, command-nonauth: valid only in Not Authenticated state.
@@ -140,6 +168,9 @@ public class ImapSession
         await _writer.WriteLineAsync($"{login.Tag} OK LOGIN completed");
     }
 
+    /// <summary>
+    /// SELECT: opens a mailbox, describes it to the client and moves the session to Selected.
+    /// </summary>
     private async Task HandleSelectAsync(SelectCommand select)
     {
         // RFC 9051 #9, command-auth: valid only in Authenticated or Selected state.
@@ -195,7 +226,11 @@ public class ImapSession
         await _writer.WriteLineAsync($"{select.Tag} OK [READ-WRITE] SELECT completed");
     }
 
-    // Returns a sequence number (they start from 1), or 0 when every message is seen.
+    /// <summary>
+    /// Finds the first message without the \Seen flag.
+    /// </summary>
+    /// <param name="messages">Messages of the selected mailbox.</param>
+    /// <returns>Its sequence number (they start from 1), or 0 when every message is seen.</returns>
     private static int FindFirstUnseen(IReadOnlyList<MessageInfo> messages)
     {
         for (int i = 0; i < messages.Count; i++)
@@ -207,8 +242,12 @@ public class ImapSession
         return 0;
     }
 
-    // CommandFramer turns every byte into one Latin1 char; restore the bytes and read them as UTF-8.
-    // Not needed once the parser works on bytes.
+    /// <summary>
+    /// Reads text from the parser as UTF-8. <see cref="CommandFramer"/> turns every byte into one Latin1 char;
+    /// this restores the bytes first. Not needed once the parser works on bytes.
+    /// </summary>
+    /// <param name="latin1">Text with one char per byte.</param>
+    /// <returns>The text the client meant.</returns>
     private static string DecodeUtf8(string latin1) =>
         Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(latin1));
 }

@@ -1,8 +1,14 @@
 namespace Mailroom.Imap;
 
-// Thrown by CommandFramer when a command line grows past the limit without a CRLF.
+/// <summary>
+/// Thrown by <see cref="CommandFramer"/> when a command line grows past the limit.
+/// </summary>
 public class LineTooLongException : Exception
 {
+    /// <summary>
+    /// Creates the exception.
+    /// </summary>
+    /// <param name="message">Sent to the client.</param>
     public LineTooLongException(string message) : base(message)
     {
     }

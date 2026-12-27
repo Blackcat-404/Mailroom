@@ -1,9 +1,17 @@
 namespace Mailroom.Imap;
 
-// The item list of FETCH (RFC 9051 #9): fetch-att / "(" fetch-att *(SP fetch-att) ")".
-// Knows only the items Mailroom can answer; any other one is reported as unsupported.
+/// <summary>
+/// Parses the item list of FETCH (RFC 9051 #9).
+/// Knows only the items Mailroom can answer; any other one is reported as unsupported.
+/// </summary>
 internal static class FetchItemParser
 {
+    /// <summary>
+    /// fetch-att / "(" fetch-att *(SP fetch-att) ")".
+    /// </summary>
+    /// <param name="reader">Positioned at the first character of the list.</param>
+    /// <returns>The requested items in the client's order.</returns>
+    /// <exception cref="FormatException">The list is invalid or contains an unsupported item.</exception>
     public static List<FetchItem> ParseItems(CommandReader reader)
     {
         // A single item may come without parentheses.
@@ -17,6 +25,9 @@ internal static class FetchItemParser
         return items;
     }
 
+    /// <summary>
+    /// fetch-att: one item, e.g. FLAGS or BODY.PEEK[].
+    /// </summary>
     private static FetchItem ParseItem(CommandReader reader)
     {
         string name = reader.ReadFetchName();
@@ -31,7 +42,9 @@ internal static class FetchItemParser
         };
     }
 
-    // section: "[" "]" or "[" "HEADER.FIELDS" SP header-list "]".
+    /// <summary>
+    /// section: "[" "]" or "[" "HEADER.FIELDS" SP header-list "]".
+    /// </summary>
     private static BodyItem ParseSection(CommandReader reader, bool peek)
     {
         reader.Expect('[');
@@ -48,7 +61,9 @@ internal static class FetchItemParser
         return new BodyItem(peek, fields);
     }
 
-    // header-list: "(" header-fld-name *(SP header-fld-name) ")", each name an astring.
+    /// <summary>
+    /// header-list: "(" header-fld-name *(SP header-fld-name) ")".
+    /// </summary>
     private static List<string> ParseHeaderList(CommandReader reader)
     {
         reader.Expect('(');
@@ -59,6 +74,9 @@ internal static class FetchItemParser
         return names;
     }
 
+    /// <summary>
+    /// header-fld-name: an astring that is also a valid header field name.
+    /// </summary>
     private static string ParseHeaderName(CommandReader reader)
     {
         string name = reader.ReadAString();

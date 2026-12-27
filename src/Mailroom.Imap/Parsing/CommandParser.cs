@@ -1,10 +1,16 @@
 namespace Mailroom.Imap;
 
+/// <summary>
+/// Turns the text of a command into a <see cref="Command"/> object. Follows the grammar in RFC 9051 #9.
+/// </summary>
 public static class CommandParser
 {
-    // command (RFC 9051 #9): tag SP (command-any / command-auth /
-    //                         command-nonauth / command-select) CRLF
-    // Parses one complete command, including its final CRLF.
+    /// <summary>
+    /// Parses one complete command: tag SP command CRLF.
+    /// </summary>
+    /// <param name="text">The command including its final CRLF, as returned by <see cref="CommandFramer"/>.</param>
+    /// <returns>The command, with its arguments.</returns>
+    /// <exception cref="CommandParseException">The command is unknown or invalid. Carries the tag if it was read.</exception>
     public static Command Parse(string text)
     {
         var reader = new CommandReader(text);
@@ -46,7 +52,9 @@ public static class CommandParser
         }
     }
 
-    // login (RFC 9051 #9): "LOGIN" SP userid SP password, both astring.
+    /// <summary>
+    /// login: "LOGIN" SP userid SP password, both astring.
+    /// </summary>
     private static LoginCommand ParseLogin(string tag, CommandReader reader)
     {
         reader.ExpectSpace();
@@ -56,14 +64,18 @@ public static class CommandParser
         return new LoginCommand(tag, user, password);
     }
 
-    // select (RFC 9051 #9): "SELECT" SP mailbox.
+    /// <summary>
+    /// select: "SELECT" SP mailbox.
+    /// </summary>
     private static SelectCommand ParseSelect(string tag, CommandReader reader)
     {
         reader.ExpectSpace();
         return new SelectCommand(tag, ParseMailbox(reader));
     }
 
-    // uid (RFC 9051 #9): "UID" SP followed by a command that takes UIDs instead of sequence numbers.
+    /// <summary>
+    /// uid: "UID" SP followed by a command that takes UIDs instead of sequence numbers.
+    /// </summary>
     private static UidFetchCommand ParseUid(string tag, CommandReader reader)
     {
         reader.ExpectSpace();
@@ -75,6 +87,9 @@ public static class CommandParser
         };
     }
 
+    /// <summary>
+    /// The arguments of UID FETCH: SP sequence-set SP items.
+    /// </summary>
     private static UidFetchCommand ParseUidFetch(string tag, CommandReader reader)
     {
         reader.ExpectSpace();
@@ -83,7 +98,9 @@ public static class CommandParser
         return new UidFetchCommand(tag, uids, FetchItemParser.ParseItems(reader));
     }
 
-    // mailbox (RFC 9051 #9): "INBOX" / astring. INBOX is case-insensitive, other names are kept as they are.
+    /// <summary>
+    /// mailbox: "INBOX" / astring. INBOX is case-insensitive, other names are kept as they are.
+    /// </summary>
     private static string ParseMailbox(CommandReader reader)
     {
         string name = reader.ReadAString();

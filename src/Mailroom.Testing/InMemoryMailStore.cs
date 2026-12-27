@@ -2,7 +2,9 @@ using Mailroom.Imap;
 
 namespace Mailroom.Testing;
 
-// Keeps mail in memory, for tests and samples. Every user has an INBOX from the start.
+/// <summary>
+/// Keeps mail in memory, for tests and samples. Every user has an INBOX from the start.
+/// </summary>
 public class InMemoryMailStore : IMailStore
 {
     private record StoredMessage(uint Uid, byte[] Content, string[] Flags);
@@ -13,23 +15,40 @@ public class InMemoryMailStore : IMailStore
         public List<StoredMessage> Messages { get; } = [];
     }
 
-    // Sessions and the code delivering mail run concurrently: every access goes through this lock.
+    /// <summary>
+    /// Sessions and the code delivering mail run concurrently: every access goes through this lock.
+    /// </summary>
     private readonly Lock _lock = new();
     private readonly Dictionary<(string User, string Mailbox), Mailbox> _mailboxes = [];
     private readonly uint _uidValidity;
 
-    // After a restart UIDs start from 1 again, so UIDVALIDITY must be higher than before
-    // (RFC 9051 #2.3.1.1). The start time ensures that; tests can pass a fixed value.
+    /// <summary>
+    /// Creates an empty store.
+    /// After a restart UIDs start from 1 again, so UIDVALIDITY must be higher than before (RFC 9051 #2.3.1.1).
+    /// </summary>
+    /// <param name="uidValidity">Fixed value for tests. By default the start time, which grows with every restart.</param>
     public InMemoryMailStore(uint? uidValidity = null) =>
         _uidValidity = uidValidity ?? (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
+    /// <summary>
+    /// Creates an empty mailbox, unless it exists already.
+    /// </summary>
+    /// <param name="userName">Owner of the mailbox.</param>
+    /// <param name="mailbox">Mailbox name.</param>
     public void AddMailbox(string userName, string mailbox)
     {
         lock (_lock)
             GetOrCreate(userName, mailbox);
     }
 
-    // Delivers a message and returns its UID. Creates the mailbox if needed.
+    /// <summary>
+    /// Delivers a message. Creates the mailbox if needed.
+    /// </summary>
+    /// <param name="userName">Owner of the mailbox.</param>
+    /// <param name="mailbox">Mailbox name.</param>
+    /// <param name="content">The whole message, headers included.</param>
+    /// <param name="flags">Initial flags, e.g. \Seen.</param>
+    /// <returns>The UID given to the message.</returns>
     public uint AddMessage(string userName, string mailbox, byte[] content, params string[] flags)
     {
         lock (_lock)
@@ -42,6 +61,7 @@ public class InMemoryMailStore : IMailStore
         }
     }
 
+    /// <inheritdoc/>
     public Task<MailboxSnapshot?> OpenAsync(ImapUser user, string mailbox, CancellationToken cancellationToken)
     {
         lock (_lock)
@@ -57,6 +77,9 @@ public class InMemoryMailStore : IMailStore
         }
     }
 
+    /// <summary>
+    /// Finds a mailbox or creates it. Call only while holding the lock.
+    /// </summary>
     private Mailbox GetOrCreate(string userName, string mailbox)
     {
         if (mailbox.Equals("INBOX", StringComparison.OrdinalIgnoreCase))

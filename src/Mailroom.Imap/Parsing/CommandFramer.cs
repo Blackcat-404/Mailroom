@@ -5,34 +5,54 @@ using System.Text;
 
 namespace Mailroom.Imap;
 
-// Cuts the incoming byte stream into complete commands for CommandParser.
-// A command is one or more lines; a line ending in a literal header {N} is followed
-// by N bytes of data and then the rest of the command.
+/// <summary>
+/// Cuts the incoming byte stream into complete commands for <see cref="CommandParser"/>.
+/// A command is one or more lines; a line ending in a literal header {N} is
+/// followed by N bytes of data and then the rest of the command.
+/// </summary>
 public class CommandFramer
 {
-    // RFC 7162 #4 asks clients to keep command lines near 8192 octets; this leaves ample room.
-    // Counts all lines of one command, literals excluded. Guards memory against endless lines.
+    /// <summary>
+    /// RFC 7162 #4 asks clients to keep command lines near 8192 octets; this leaves ample room.
+    /// Counts all lines of one command, literals excluded. Guards memory against endless lines.
+    /// </summary>
     private const int MaxLineLength = 65536;
 
-    // Total of all literal data in one command. Checked before the "+" continuation,
-    // so a client announcing {4000000000} never gets to send it.
+    /// <summary>
+    /// Total of all literal data in one command. Checked before the "+" continuation,
+    /// so a client announcing {4000000000} never gets to send it.
+    /// </summary>
     private const long MaxLiteralSize = 1024 * 1024;
 
     private readonly PipeReader _reader;
 
-    // Asks the client to send the data of a synchronizing literal {N}. What to send is the session's business.
+    /// <summary>
+    /// Asks the client to send the data of a synchronizing literal {N}. What to send is the session's business.
+    /// </summary>
     private readonly Func<Task> _requestContinuation;
 
-    // How many bytes at the start of the buffer are already known to contain no CRLF.
+    /// <summary>
+    /// How many bytes at the start of the buffer are already known to contain no CRLF.
+    /// </summary>
     private long _scanned;
 
+    /// <summary>
+    /// Creates a framer for one connection.
+    /// </summary>
+    /// <param name="reader">Bytes coming from the client.</param>
+    /// <param name="requestContinuation">Called when the client waits for permission to send a literal; must send the "+" response.</param>
     public CommandFramer(PipeReader reader, Func<Task> requestContinuation)
     {
         _reader = reader;
         _requestContinuation = requestContinuation;
     }
 
-    // Returns one command including its final CRLF, or null when the client has closed the connection.
+    /// <summary>
+    /// Reads the next command, waiting for the client as long as needed.
+    /// </summary>
+    /// <returns>The command including its final CRLF, or null when the client has closed the connection.</returns>
+    /// <exception cref="LineTooLongException">The lines of the command exceed the limit.</exception>
+    /// <exception cref="LiteralTooLargeException">The literals of the command announce more data than allowed.</exception>
     public async Task<string?> ReadCommandAsync()
     {
         var command = new StringBuilder();
@@ -69,7 +89,12 @@ public class CommandFramer
         }
     }
 
-    // Reads up to and including the next CRLF, or null when the client has closed the connection.
+    /// <summary>
+    /// Reads up to and including the next CRLF.
+    /// </summary>
+    /// <param name="limit">How many bytes this line may take: what earlier lines of the same command have left.</param>
+    /// <returns>The line with its CRLF, or null when the client has closed the connection.</returns>
+    /// <exception cref="LineTooLongException">The line grows past the limit and still has no CRLF.</exception>
     private async Task<string?> ReadLineAsync(long limit)
     {
         while (true)
@@ -102,7 +127,11 @@ public class CommandFramer
         }
     }
 
-    // Reads exactly length bytes, CRLFs included, or null when the client has closed the connection.
+    /// <summary>
+    /// Reads the data of a literal: exactly the given number of bytes, CRLFs included.
+    /// </summary>
+    /// <param name="length">The N from the literal header.</param>
+    /// <returns>The data, or null when the client has closed the connection.</returns>
     private async Task<string?> ReadLiteralAsync(long length)
     {
         if (length == 0)
@@ -129,8 +158,15 @@ public class CommandFramer
         }
     }
 
-    // Finds the first CRLF and returns everything up to and including it.
-    // Separate from the async methods because SequenceReader is a ref struct and does not mix with await.
+    /// <summary>
+    /// Finds the first CRLF in the buffer.
+    /// Separate from the async methods because SequenceReader is a ref struct and does not mix with await.
+    /// </summary>
+    /// <param name="buffer">Everything received and not yet consumed.</param>
+    /// <param name="scanned">How many bytes at the start are known to contain no CRLF; the search skips them.</param>
+    /// <param name="line">The bytes up to and including the CRLF, one char per byte.</param>
+    /// <param name="afterLine">The position right after the CRLF.</param>
+    /// <returns>True when a whole line was found.</returns>
     private static bool TryReadLine(ReadOnlySequence<byte> buffer, long scanned, [NotNullWhen(true)] out string? line, out SequencePosition afterLine)
     {
         var reader = new SequenceReader<byte>(buffer);
@@ -149,8 +185,14 @@ public class CommandFramer
         return true;
     }
 
-    // Does the line end with a literal header {N} or {N+}? Its "{" is the last one in the line:
-    // only digits, "+", "}" and CRLF may follow it.
+    /// <summary>
+    /// Checks whether the line ends with a literal header {N} or {N+}. Its "{" is the last one
+    /// in the line: only digits, "+", "}" and CRLF may follow it.
+    /// </summary>
+    /// <param name="line">A line with its CRLF.</param>
+    /// <param name="length">The N from the header.</param>
+    /// <param name="nonSync">True for {N+}: the client sends the data without waiting for "+".</param>
+    /// <returns>True when the line ends with a literal header.</returns>
     private static bool TryGetLiteralLength(string line, out long length, out bool nonSync)
     {
         length = 0;
