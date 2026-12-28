@@ -28,6 +28,21 @@ public class ImapSessionTests
     {
         public Task<MailboxSnapshot?> OpenAsync(IImapUser user, string mailbox, CancellationToken cancellationToken) =>
             throw new IOException("disk is gone");
+
+        public Task<ReadOnlyMemory<byte>?> ReadMessageAsync(
+            IImapUser user, string mailbox, uint uidValidity, uint uid, CancellationToken cancellationToken) =>
+            throw new IOException("disk is gone");
+    }
+
+    // Lists messages 5 and 9 although UIDNEXT is 20. Message 5 is already gone when it is read, message 9 fails.
+    private class GapStore : IMailStore
+    {
+        public Task<MailboxSnapshot?> OpenAsync(IImapUser user, string mailbox, CancellationToken cancellationToken) =>
+            Task.FromResult<MailboxSnapshot?>(new(mailbox, 1, 20, [new(5, 10, []), new(9, 10, [])]));
+
+        public Task<ReadOnlyMemory<byte>?> ReadMessageAsync(
+            IImapUser user, string mailbox, uint uidValidity, uint uid, CancellationToken cancellationToken) =>
+            uid == 5 ? Task.FromResult<ReadOnlyMemory<byte>?>(null) : throw new IOException("disk is gone");
     }
 
     private readonly FakeAuthenticator _authenticator = new();
@@ -36,6 +51,13 @@ public class ImapSessionTests
     // Runs a session over a loopback connection: sends the input, closes the sending side
     // and returns everything the server answered after the greeting.
     private async Task<string[]> TalkAsync(string input, IMailStore? store = null)
+    {
+        string output = await TalkRawAsync(input, store);
+        return output.Split("\r\n", StringSplitOptions.RemoveEmptyEntries)[1..];
+    }
+
+    // The same, but returns the whole output with one char per byte.
+    private async Task<string> TalkRawAsync(string input, IMailStore? store = null)
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -52,8 +74,7 @@ public class ImapSessionTests
         await new ImapSession(server.GetStream(), _authenticator, store ?? _store).RunAsync();
         server.Close();
 
-        string output = await new StreamReader(stream).ReadToEndAsync(token);
-        return output.Split("\r\n", StringSplitOptions.RemoveEmptyEntries)[1..];
+        return await new StreamReader(stream, Encoding.Latin1).ReadToEndAsync(token);
     }
 
     [Fact]
@@ -172,5 +193,104 @@ public class ImapSessionTests
         string[] answers = await TalkAsync(
             "a1 LOGIN bob secret\r\na2 SELECT INBOX\r\na3 NOOP\r\n", new BrokenStore());
         Assert.Equal(["a2 NO [UNAVAILABLE] Mailbox is temporarily unavailable", "a3 OK NOOP completed"], answers[1..]);
+    }
+
+    // Logs in, selects INBOX, sends one command tagged a3 and returns the raw answer to it.
+    private async Task<string> FetchAsync(string command, IMailStore? store = null)
+    {
+        string output = await TalkRawAsync($"a1 LOGIN bob secret\r\na2 SELECT INBOX\r\na3 {command}\r\n", store);
+        const string selected = "SELECT completed\r\n";
+        return output[(output.IndexOf(selected, StringComparison.Ordinal) + selected.Length)..];
+    }
+
+    [Fact]
+    public async Task UidFetch_AnswersOncePerMessage_AndCompletesOnce()
+    {
+        _store.AddMessage("bob", "INBOX", new byte[10], @"\Seen", @"\Flagged");
+        _store.AddMessage("bob", "INBOX", new byte[20]);
+
+        Assert.Equal(
+            "* 1 FETCH (UID 1 FLAGS (\\Seen \\Flagged) RFC822.SIZE 10)\r\n" +
+            "* 2 FETCH (UID 2 FLAGS () RFC822.SIZE 20)\r\n" +
+            "a3 OK UID FETCH completed\r\n",
+            await FetchAsync("UID FETCH 1:* (FLAGS UID RFC822.SIZE)"));
+    }
+
+    [Theory]
+    [InlineData("1,3", "1 3")]
+    [InlineData("3,1,1:1", "1 3")]   // every message once, in mailbox order
+    [InlineData("*", "3")]
+    [InlineData("14:*", "3")]
+    [InlineData("7", "")]
+    public async Task UidFetch_ChecksEveryRange(string uids, string expected)
+    {
+        for (int i = 0; i < 3; i++)
+            _store.AddMessage("bob", "INBOX", []);
+
+        IEnumerable<string> lines = expected.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(uid => $"* {uid} FETCH (UID {uid})\r\n");
+        Assert.Equal(string.Concat(lines) + "a3 OK UID FETCH completed\r\n", await FetchAsync($"UID FETCH {uids} UID"));
+    }
+
+    [Fact]
+    public async Task UidFetch_StarIsTheLargestExistingUid()
+    {
+        Assert.Equal("* 2 FETCH (UID 9)\r\na3 OK UID FETCH completed\r\n", await FetchAsync("UID FETCH * UID", new GapStore()));
+    }
+
+    [Fact]
+    public async Task UidFetch_ReturnsBodyByteForByte()
+    {
+        byte[] content = [.. "A: b\r\n\r\n"u8, 0xFF, 0x00, 0xD0, (byte)'\n'];
+        _store.AddMessage("bob", "INBOX", content);
+
+        Assert.Equal(
+            $"* 1 FETCH (UID 1 FLAGS () BODY[] {{12}}\r\n{Encoding.Latin1.GetString(content)})\r\na3 OK UID FETCH completed\r\n",
+            await FetchAsync("UID FETCH 1 (FLAGS BODY.PEEK[])"));
+    }
+
+    [Fact]
+    public async Task UidFetch_ReturnsRequestedHeaders()
+    {
+        _store.AddMessage("bob", "INBOX", "From: a\r\nSubject: x\r\n y\r\nDate: d\r\n\r\nDate: body"u8.ToArray());
+
+        Assert.Equal(
+            "* 1 FETCH (UID 1 BODY[HEADER.FIELDS (DATE subject \"X(\")] {27}\r\n" +
+            "Subject: x\r\n y\r\nDate: d\r\n\r\n)\r\na3 OK UID FETCH completed\r\n",
+            await FetchAsync("UID FETCH 1 BODY.PEEK[HEADER.FIELDS (DATE subject \"X(\")]"));
+    }
+
+    [Fact]
+    public async Task UidFetch_SaysNo_WhenMessageIsGone()
+    {
+        Assert.Equal("a3 NO [EXPUNGEISSUED] Some messages no longer exist\r\n",
+            await FetchAsync("UID FETCH 5 BODY.PEEK[]", new GapStore()));
+    }
+
+    [Fact]
+    public async Task UidFetch_ReportsUnavailable_WhenStoreThrows()
+    {
+        Assert.Equal("a3 NO [UNAVAILABLE] Message is temporarily unavailable\r\n",
+            await FetchAsync("UID FETCH 9 BODY.PEEK[]", new GapStore()));
+    }
+
+    [Fact]
+    public async Task UidFetch_IsBad_BeforeLoginAndBeforeSelect()
+    {
+        string[] answers = await TalkAsync("a1 UID FETCH 1 UID\r\na2 LOGIN bob secret\r\na3 UID FETCH 1 UID\r\n");
+        Assert.Equal(["a1 BAD Log in first", "a2 OK LOGIN completed", "a3 BAD Select mailbox first"], answers);
+    }
+
+    [Theory]
+    [InlineData("bob", 42, 1, true)]
+    [InlineData("alice", 42, 1, false)]   // someone else's mailbox
+    [InlineData("bob", 41, 1, false)]     // UIDVALIDITY has changed
+    [InlineData("bob", 42, 2, false)]     // no such message
+    public async Task Store_ReturnsNull_WhenThereIsNoSuchMessage(string user, uint uidValidity, uint uid, bool found)
+    {
+        _store.AddMessage("bob", "INBOX", "hi"u8.ToArray());
+        ReadOnlyMemory<byte>? content = await _store.ReadMessageAsync(
+            new InMemoryUser(user), "INBOX", uidValidity, uid, TestContext.Current.CancellationToken);
+        Assert.Equal(found, content.HasValue);
     }
 }

@@ -30,6 +30,7 @@ public class ImapSession
     private const string SystemFlags = @"\Answered \Flagged \Deleted \Seen \Draft";
 
     private readonly CommandFramer _framer;
+    private readonly Stream _stream;
     private readonly StreamWriter _writer;
     private readonly IImapAuthenticator _authenticator;
     private readonly IMailStore _store;
@@ -57,6 +58,7 @@ public class ImapSession
     {
         _authenticator = authenticator;
         _store = store;
+        _stream = stream;
         _writer = new StreamWriter(stream) { NewLine = "\r\n", AutoFlush = true };
         _framer = new CommandFramer(PipeReader.Create(stream), () => _writer.WriteLineAsync("+ Ready for literal data"));
     }
@@ -121,7 +123,7 @@ public class ImapSession
                     await HandleSelectAsync(c);
                     break;
                 case UidFetchCommand c:
-                    await _writer.WriteLineAsync($"{c.Tag} NO UID FETCH not implemented");
+                    await HandleUidFetchAsync(c);
                     break;
                 default:
                     // The parser returned a command this switch does not handle: a bug in Mailroom, not in the client.
@@ -240,6 +242,135 @@ public class ImapSession
                 return i + 1;
         }
         return 0;
+    }
+
+    /// <summary>
+    /// UID FETCH: one untagged response per message, then a single tagged one for the whole command.
+    /// </summary>
+    private async Task HandleUidFetchAsync(UidFetchCommand fetch)
+    {
+        if (_state is not (SessionState.Authenticated or SessionState.Selected))
+        {
+            await _writer.WriteLineAsync($"{fetch.Tag} BAD Log in first");
+            return;
+        }
+
+        if (_state == SessionState.Authenticated || _mailbox is null)
+        {
+            await _writer.WriteLineAsync($"{fetch.Tag} BAD Select mailbox first");
+            return;
+        }
+
+        bool someExpunged = false;
+
+        for (int i = 0; i < _mailbox.Messages.Count; i++)
+        {
+            MessageInfo message = _mailbox.Messages[i];
+
+            // "*" is the largest UID that exists. UidNext - 1 may belong to a message deleted long ago.
+            if (!CheckUid(fetch.Uids, message.Uid, maxUid: _mailbox.Messages[^1].Uid)) continue;
+
+            // Read before writing anything: a failure must not leave half a response behind.
+            ReadOnlyMemory<byte> content = default;
+            if (fetch.Items.Any(item => item is BodyItem))
+            {
+                ReadOnlyMemory<byte>? stored;
+                try
+                {
+                    stored = await _store.ReadMessageAsync(
+                        _user!, _mailbox.Name, _mailbox.UidValidity, message.Uid, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    // Foreign code, so anything may come out. The details go to the log, not to the client.
+                    Console.Error.WriteLine($"Mail store failed: {ex}");
+                    await _writer.WriteLineAsync($"{fetch.Tag} NO [UNAVAILABLE] Message is temporarily unavailable");
+                    return;
+                }
+
+                if (stored is null)
+                {
+                    someExpunged = true;
+                    continue;
+                }
+                content = stored.Value;
+            }
+
+            // The sequence number is the position in this session's view. UID is always included,
+            // even when the client did not ask for it (RFC 9051 #6.4.9).
+            await _writer.WriteAsync($"* {i + 1} FETCH (UID {message.Uid}");
+
+            foreach (var item in fetch.Items)
+            {
+                switch (item)
+                {
+                    case UidItem:
+                        // Already written above.
+                        break;
+                    case FlagsItem:
+                        await _writer.WriteAsync($" FLAGS ({string.Join(' ', message.Flags)})");
+                        break;
+                    case SizeItem:
+                        await _writer.WriteAsync($" RFC822.SIZE {message.Size}");
+                        break;
+                    case BodyItem body:
+                        // TODO: without PEEK this must also set \Seen; needs flag changes in IMailStore (UID STORE).
+                        await WriteBodyAsync(body, content);
+                        break;
+                    default:
+                        throw new InvalidOperationException($"No answer for {item.GetType().Name}");
+                }
+            }
+
+            await _writer.WriteLineAsync(")");
+        }
+
+        // RFC 2180 #4.1.2: messages deleted by someone else are left out, and NO tells the client about it.
+        await _writer.WriteLineAsync(someExpunged
+            ? $"{fetch.Tag} NO [EXPUNGEISSUED] Some messages no longer exist"
+            : $"{fetch.Tag} OK UID FETCH completed");
+    }
+
+    /// <summary>
+    /// Writes one BODY[...] item: its name, then the bytes as a literal.
+    /// </summary>
+    /// <param name="body">What the client asked for.</param>
+    /// <param name="content">The whole message.</param>
+    private async Task WriteBodyAsync(BodyItem body, ReadOnlyMemory<byte> content)
+    {
+        string section = "";
+        if (body.HeaderFields is not null)
+        {
+            section = $"HEADER.FIELDS ({string.Join(' ', body.HeaderFields.Select(QuoteIfNeeded))})";
+            content = HeaderFilter.Select(content.Span, body.HeaderFields);
+        }
+
+        // The response says BODY even when the request said BODY.PEEK.
+        await _writer.WriteAsync($" BODY[{section}] {{{content.Length}}}\r\n");
+        // Past the writer: it encodes text, and these bytes must arrive unchanged.
+        // Safe because AutoFlush leaves nothing in its buffer.
+        await _stream.WriteAsync(content);
+    }
+
+    /// <summary>
+    /// Quotes a header field name if it has characters that mean something in IMAP, such as parentheses.
+    /// </summary>
+    private static string QuoteIfNeeded(string name) =>
+        name.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')
+            ? name
+            : $"\"{name.Replace(@"\", @"\\").Replace("\"", "\\\"")}\"";
+
+    /// <summary>
+    /// Checks whether the client asked for this message: one matching range is enough.
+    /// </summary>
+    private static bool CheckUid(IReadOnlyList<UidRange> uids, uint messageUid, uint maxUid)
+    {
+        foreach (var uidRange in uids)
+        {
+            if (uidRange.Contains(messageUid, maxUid))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>

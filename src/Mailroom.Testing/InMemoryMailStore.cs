@@ -72,8 +72,26 @@ public class InMemoryMailStore : IMailStore
             if (box == null)
                 return Task.FromResult<MailboxSnapshot?>(null);
 
-            MessageInfo[] messages = [.. box.Messages.Select(m => new MessageInfo(m.Uid, m.Flags))];
-            return Task.FromResult<MailboxSnapshot?>(new MailboxSnapshot(_uidValidity, box.UidNext, messages));
+            MessageInfo[] messages = [.. box.Messages.Select(m => new MessageInfo(m.Uid, m.Content.Length, m.Flags))];
+            return Task.FromResult<MailboxSnapshot?>(new MailboxSnapshot(mailbox, _uidValidity, box.UidNext, messages));
+        }
+    }
+
+    /// <inheritdoc/>
+    public Task<ReadOnlyMemory<byte>?> ReadMessageAsync(
+        IImapUser user, string mailbox, uint uidValidity, uint uid, CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            Mailbox? box = _mailboxes.GetValueOrDefault((user.Name, mailbox));
+            if (box is null || uidValidity != _uidValidity)
+                return Task.FromResult<ReadOnlyMemory<byte>?>(null);
+
+            StoredMessage? message = box.Messages.Find(m => m.Uid == uid);
+            if (message is null)
+                return Task.FromResult<ReadOnlyMemory<byte>?>(null);
+
+            return Task.FromResult<ReadOnlyMemory<byte>?>(message.Content);
         }
     }
 
