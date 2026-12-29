@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SmtpServer" Version="11.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Mailroom.Imap\Mailroom.Imap.csproj" />
+    <ProjectReference Include="..\..\src\Mailroom.Testing\Mailroom.Testing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Mailroom.Sample\SampleCertificate.cs" Link="SampleCertificate.cs" />
+  </ItemGroup>
+
+</Project>
