@@ -60,4 +60,19 @@ public interface IMailStore
     /// <param name="uidValidity">UIDVALIDITY the session knows. If the mailbox has another one by now, do nothing.</param>
     /// <param name="cancellationToken">Signals that the result is no longer needed.</param>
     Task ExpungeAsync(IImapUser user, string mailbox, uint uidValidity, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Asks the store to report changes in a mailbox: messages added or removed, flags changed, the mailbox replaced.
+    /// The report says only that something changed; the session then calls <see cref="OpenAsync"/> and compares.
+    /// </summary>
+    /// <param name="user">The user returned by <see cref="IImapAuthenticator"/>.</param>
+    /// <param name="mailbox">The name from <see cref="MailboxSnapshot.Name"/>.</param>
+    /// <param name="onChanged">
+    /// Call it after a change, once <see cref="OpenAsync"/> already returns the new state. Any thread may call it;
+    /// it returns at once and never throws. An extra call does no harm, a missing one leaves the client without news.
+    /// </param>
+    /// <param name="cancellationToken">Signals that the result is no longer needed.</param>
+    /// <returns>The subscription. The session disposes it when it stops listening.</returns>
+    Task<IAsyncDisposable> SubscribeAsync(
+        IImapUser user, string mailbox, Action onChanged, CancellationToken cancellationToken);
 }

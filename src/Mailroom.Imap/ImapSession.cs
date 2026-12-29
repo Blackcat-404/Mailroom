@@ -6,7 +6,7 @@ namespace Mailroom.Imap;
 /// <summary>
 /// The conversation with one client: reads commands, checks whether the state allows them and answers.
 /// </summary>
-public class ImapSession
+public partial class ImapSession
 {
     /// <summary>
     /// Connection states (RFC 9051 #3). The state decides which commands are allowed.
@@ -22,7 +22,7 @@ public class ImapSession
     /// <summary>
     /// Sent in the greeting and in the CAPABILITY response; must stay identical in both.
     /// </summary>
-    private const string Capabilities = "IMAP4rev1";
+    private const string Capabilities = "IMAP4rev1 IDLE";
 
     /// <summary>
     /// The flags every mailbox supports, as listed in the answer to SELECT. Others are not stored.
@@ -88,9 +88,7 @@ public class ImapSession
             }
             catch (Exception ex) when (ex is LineTooLongException or LiteralTooLargeException)
             {
-                // Where this command ends is unknown, so the stream cannot be resynchronized: report and close.
-                await _writer.WriteLineAsync($"* BAD {ex.Message}");
-                await _writer.WriteLineAsync("* BYE Closing connection");
+                await CloseAfterBadInputAsync(ex);
                 return;
             }
 
@@ -116,7 +114,10 @@ public class ImapSession
                     await _writer.WriteLineAsync($"{c.Tag} OK CAPABILITY completed");
                     break;
                 case NoopCommand c:
-                    await _writer.WriteLineAsync($"{c.Tag} OK NOOP completed");
+                    await HandleNoopAsync(c);
+                    break;
+                case IdleCommand c:
+                    await HandleIdleAsync(c);
                     break;
                 case LogoutCommand c:
                     // RFC 9051 #6.1.3: untagged BYE first, then the tagged OK, then the server closes.
@@ -144,6 +145,17 @@ public class ImapSession
                     throw new InvalidOperationException($"No handler for {command.GetType().Name}");
             }
         }
+    }
+
+    /// <summary>
+    /// Ends the session after input that is too long. Where it ends is unknown,
+    /// so the stream cannot be resynchronized: report and close.
+    /// </summary>
+    private async Task CloseAfterBadInputAsync(Exception ex)
+    {
+        await _writer.WriteLineAsync($"* BAD {ex.Message}");
+        await _writer.WriteLineAsync("* BYE Closing connection");
+        _state = SessionState.Logout;
     }
 
     /// <summary>

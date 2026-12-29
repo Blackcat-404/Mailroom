@@ -65,6 +65,10 @@ public class ImapServer
     {
         using (client)
         {
+            // Answers go out line by line. By default the system holds small packets back until the client
+            // confirms the previous ones (Nagle's algorithm), which costs about 40 ms per answer.
+            client.NoDelay = true;
+
             try
             {
                 if (_certificate is null)

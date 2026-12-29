@@ -36,6 +36,7 @@ public static class CommandParser
             {
                 "CAPABILITY" => new CapabilityCommand(tag),
                 "NOOP" => new NoopCommand(tag),
+                "IDLE" => new IdleCommand(tag),
                 "LOGOUT" => new LogoutCommand(tag),
                 "LOGIN" => ParseLogin(tag, reader),
                 "SELECT" => ParseSelect(tag, reader),

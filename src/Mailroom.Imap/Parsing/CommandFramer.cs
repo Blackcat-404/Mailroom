@@ -90,6 +90,14 @@ public class CommandFramer
     }
 
     /// <summary>
+    /// Reads one line that is not a command: the DONE that ends IDLE. Unlike <see cref="ReadCommandAsync"/>
+    /// it does not look for literals, so it never asks for a continuation.
+    /// </summary>
+    /// <returns>The line with its CRLF, or null when the client has closed the connection.</returns>
+    /// <exception cref="LineTooLongException">The line exceeds the limit.</exception>
+    public Task<string?> ReadLineAsync() => ReadLineAsync(MaxLineLength);
+
+    /// <summary>
     /// Reads up to and including the next CRLF.
     /// </summary>
     /// <param name="limit">How many bytes this line may take: what earlier lines of the same command have left.</param>

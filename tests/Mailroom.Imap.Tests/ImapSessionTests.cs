@@ -40,6 +40,10 @@ public class ImapSessionTests
 
         public Task ExpungeAsync(IImapUser user, string mailbox, uint uidValidity, CancellationToken cancellationToken) =>
             throw new IOException("disk is gone");
+
+        public Task<IAsyncDisposable> SubscribeAsync(
+            IImapUser user, string mailbox, Action onChanged, CancellationToken cancellationToken) =>
+            throw new IOException("disk is gone");
     }
 
     // Lists messages 5 and 9 although UIDNEXT is 20. Message 5 is already gone when it is read, message 9 fails.
@@ -58,6 +62,10 @@ public class ImapSessionTests
             uid == 5 ? Task.FromResult<IReadOnlyList<string>?>(null) : throw new IOException("disk is gone");
 
         public Task ExpungeAsync(IImapUser user, string mailbox, uint uidValidity, CancellationToken cancellationToken) =>
+            throw new IOException("disk is gone");
+
+        public Task<IAsyncDisposable> SubscribeAsync(
+            IImapUser user, string mailbox, Action onChanged, CancellationToken cancellationToken) =>
             throw new IOException("disk is gone");
     }
 

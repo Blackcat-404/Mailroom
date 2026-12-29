@@ -53,7 +53,7 @@ public class ImapServerTests
     }
 
     private const string ExpectedTalk =
-        "* OK [CAPABILITY IMAP4rev1] Mailroom ready\r\n" +
+        "* OK [CAPABILITY IMAP4rev1 IDLE] Mailroom ready\r\n" +
         "a1 OK LOGIN completed\r\n" +
         "* BYE Mailroom logging out\r\n" +
         "a2 OK LOGOUT completed\r\n";

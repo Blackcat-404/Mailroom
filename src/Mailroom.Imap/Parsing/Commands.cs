@@ -19,6 +19,12 @@ public record CapabilityCommand(string Tag) : Command(Tag);
 public record NoopCommand(string Tag) : Command(Tag);
 
 /// <summary>
+/// IDLE: wait for changes and report them at once. Lasts until the client sends DONE.
+/// </summary>
+/// <param name="Tag">Echoed by the server in the tagged response.</param>
+public record IdleCommand(string Tag) : Command(Tag);
+
+/// <summary>
 /// LOGOUT: end the session.
 /// </summary>
 /// <param name="Tag">Echoed by the server in the tagged response.</param>
