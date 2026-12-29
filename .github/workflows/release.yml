@@ -1,0 +1,46 @@
+name: Release
+
+# Pushing a tag such as v0.1.0-alpha.1 publishes the packages to nuget.org.
+# There is no API key to keep: nuget.org trusts this repository and this file name (Trusted Publishing).
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # lets the job prove to nuget.org which repository it runs for
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build -c Release -warnaserror
+      - run: dotnet test -c Release --no-build
+      - run: dotnet pack -c Release --no-build -o artifacts
+
+      # A published version can never be replaced, so stop if the tag and <Version> disagree.
+      - name: Check that the tag matches the package version
+        run: |
+          for package in Mailroom.Imap Mailroom.Testing; do
+            test -f "artifacts/$package.${GITHUB_REF_NAME#v}.nupkg" || {
+              echo "::error::No $package package for tag $GITHUB_REF_NAME. Update <Version> in src/Directory.Build.props."
+              exit 1
+            }
+          done
+
+      # Right before the push: the key is valid for one hour.
+      - name: Get a temporary API key
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      # --skip-duplicate: if only one package got through, the job can simply be run again.
+      - name: Publish
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
