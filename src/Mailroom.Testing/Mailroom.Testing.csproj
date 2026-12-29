@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>In-memory mail store for Mailroom, the embeddable IMAP server library. For tests, samples and experiments.</Description>
+    <PackageTags>imap;imap-server;email;testing;in-memory</PackageTags>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Mailroom.Imap\Mailroom.Imap.csproj" />
   </ItemGroup>

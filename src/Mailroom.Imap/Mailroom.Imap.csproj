@@ -1,2 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Embeddable IMAP server library for .NET. Mailroom speaks the protocol; your code decides where the mail lives and who may log in.</Description>
+    <PackageTags>imap;imap-server;email;mail;server;idle</PackageTags>
+  </PropertyGroup>
+
 </Project>

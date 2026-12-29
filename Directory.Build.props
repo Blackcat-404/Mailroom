@@ -3,5 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Only the libraries are packages; src/Directory.Build.props and the projects there leave this alone. -->
+    <IsPackable Condition="!$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">false</IsPackable>
   </PropertyGroup>
 </Project>

@@ -1,0 +1,30 @@
+<Project>
+
+  <!-- MSBuild stops at the nearest file with this name, so the common settings must be imported explicitly. -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!-- Settings of the NuGet packages: only the projects in src are published. -->
+  <PropertyGroup>
+    <Version>0.1.0-alpha.1</Version>
+    <Authors>Blackcat-404</Authors>
+    <Copyright>Copyright 2026 Blackcat-404</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/Blackcat-404/Mailroom</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Blackcat-404/Mailroom</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+
+    <!-- The XML comments become IntelliSense in the user's editor. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- Lets users step into the library while debugging. -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)../NOTICE" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+
+</Project>
