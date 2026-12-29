@@ -27,30 +27,30 @@ public class CommandFramerTests
     public async Task ReturnsCommand_WithCrlf()
     {
         var framer = FromText("a1 NOOP\r\n");
-        Assert.Equal("a1 NOOP\r\n", await framer.ReadCommandAsync());
+        Assert.Equal("a1 NOOP\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task ReturnsCommands_OneByOne_WhenTheyArriveTogether()
     {
         var framer = FromText("a1 NOOP\r\na2 LOGOUT\r\n");
-        Assert.Equal("a1 NOOP\r\n", await framer.ReadCommandAsync());
-        Assert.Equal("a2 LOGOUT\r\n", await framer.ReadCommandAsync());
-        Assert.Null(await framer.ReadCommandAsync());
+        Assert.Equal("a1 NOOP\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("a2 LOGOUT\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
+        Assert.Null(await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task ReturnsNull_WhenConnectionIsClosed()
     {
         var framer = FromText("");
-        Assert.Null(await framer.ReadCommandAsync());
+        Assert.Null(await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task ReturnsNull_WhenConnectionClosesMidLine()
     {
         var framer = FromText("a1 NOO");
-        Assert.Null(await framer.ReadCommandAsync());
+        Assert.Null(await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -60,7 +60,7 @@ public class CommandFramerTests
         var framer = new CommandFramer(pipe.Reader, CountContinuation);
 
         await WriteAsync(pipe, "a1 NO");
-        Task<string?> read = framer.ReadCommandAsync();
+        Task<string?> read = framer.ReadCommandAsync(TestContext.Current.CancellationToken);
         Assert.False(read.IsCompleted);  // no CRLF yet: still waiting
 
         // CR and LF in different pieces: the split must not hide the line end.
@@ -81,20 +81,20 @@ public class CommandFramerTests
         // Write before reading: the framer then scans this piece at once and remembers the offset.
         string longLine = "a1 LOGIN bob " + new string('x', 100);
         await WriteAsync(pipe, longLine);
-        Task<string?> read = framer.ReadCommandAsync();
+        Task<string?> read = framer.ReadCommandAsync(TestContext.Current.CancellationToken);
         Assert.False(read.IsCompleted);
         await WriteAsync(pipe, "\r\n");
         Assert.Equal(longLine + "\r\n", await read);
 
         await WriteAsync(pipe, "a2 NOOP\r\n");
-        Assert.Equal("a2 NOOP\r\n", await framer.ReadCommandAsync());
+        Assert.Equal("a2 NOOP\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task Throws_WhenLineExceedsLimit()
     {
         var framer = FromText(new string('a', 70000));
-        await Assert.ThrowsAsync<LineTooLongException>(() => framer.ReadCommandAsync());
+        await Assert.ThrowsAsync<LineTooLongException>(() => framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -109,15 +109,15 @@ public class CommandFramerTests
         string second = "a2 LOGIN bob " + new string('y', 1000) + "\r\n";
         await WriteAsync(pipe, first + second);
 
-        Assert.Equal(first, await framer.ReadCommandAsync());
-        Assert.Equal(second, await framer.ReadCommandAsync());
+        Assert.Equal(first, await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(second, await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task BareLf_IsNotALineEnd()
     {
         var framer = FromText("a1 NOOP\na2 NOOP\r\n");
-        Assert.Equal("a1 NOOP\na2 NOOP\r\n", await framer.ReadCommandAsync());
+        Assert.Equal("a1 NOOP\na2 NOOP\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -127,7 +127,7 @@ public class CommandFramerTests
         byte[] bytes = [.. Encoding.ASCII.GetBytes("a1 "), .. Encoding.UTF8.GetBytes("ок"), (byte)'\r', (byte)'\n'];
         var framer = new CommandFramer(PipeReader.Create(new MemoryStream(bytes)), CountContinuation);
 
-        string? text = await framer.ReadCommandAsync();
+        string? text = await framer.ReadCommandAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(bytes.Length, text!.Length);
     }
@@ -137,7 +137,7 @@ public class CommandFramerTests
     {
         var framer = FromText("a1 LOGIN bob {6}\r\nsecret\r\n");
 
-        Assert.Equal("a1 LOGIN bob {6}\r\nsecret\r\n", await framer.ReadCommandAsync());
+        Assert.Equal("a1 LOGIN bob {6}\r\nsecret\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
         Assert.Equal(1, _continuations);
     }
 
@@ -146,7 +146,7 @@ public class CommandFramerTests
     {
         var framer = FromText("a1 LOGIN bob {6+}\r\nsecret\r\n");
 
-        Assert.Equal("a1 LOGIN bob {6+}\r\nsecret\r\n", await framer.ReadCommandAsync());
+        Assert.Equal("a1 LOGIN bob {6+}\r\nsecret\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
         Assert.Equal(0, _continuations);
     }
 
@@ -155,7 +155,7 @@ public class CommandFramerTests
     {
         var framer = FromText("a1 LOGIN {3}\r\nbob {6}\r\nsecret\r\n");
 
-        Assert.Equal("a1 LOGIN {3}\r\nbob {6}\r\nsecret\r\n", await framer.ReadCommandAsync());
+        Assert.Equal("a1 LOGIN {3}\r\nbob {6}\r\nsecret\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
         Assert.Equal(2, _continuations);
     }
 
@@ -164,15 +164,15 @@ public class CommandFramerTests
     {
         var framer = FromText("a1 LOGIN bob {4}\r\na\r\nb\r\na2 NOOP\r\n");
 
-        Assert.Equal("a1 LOGIN bob {4}\r\na\r\nb\r\n", await framer.ReadCommandAsync());
-        Assert.Equal("a2 NOOP\r\n", await framer.ReadCommandAsync());
+        Assert.Equal("a1 LOGIN bob {4}\r\na\r\nb\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("a2 NOOP\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task EmptyLiteral_IsRead()
     {
         var framer = FromText("a1 LOGIN bob {0}\r\n\r\n");
-        Assert.Equal("a1 LOGIN bob {0}\r\n\r\n", await framer.ReadCommandAsync());
+        Assert.Equal("a1 LOGIN bob {0}\r\n\r\n", await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -182,7 +182,7 @@ public class CommandFramerTests
         var framer = new CommandFramer(pipe.Reader, CountContinuation);
 
         await WriteAsync(pipe, "a1 LOGIN bob {6}\r\n");
-        Task<string?> read = framer.ReadCommandAsync();
+        Task<string?> read = framer.ReadCommandAsync(TestContext.Current.CancellationToken);
         Assert.Equal(1, _continuations);    // "+" goes out before any data is awaited
         Assert.False(read.IsCompleted);
 
@@ -201,7 +201,7 @@ public class CommandFramerTests
     {
         var framer = FromText(input);
 
-        Assert.Equal(input, await framer.ReadCommandAsync());
+        Assert.Equal(input, await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
         Assert.Equal(0, _continuations);
     }
 
@@ -210,7 +210,7 @@ public class CommandFramerTests
     {
         var framer = FromText("a1 LOGIN bob {4000000000}\r\n");
 
-        await Assert.ThrowsAsync<LiteralTooLargeException>(() => framer.ReadCommandAsync());
+        await Assert.ThrowsAsync<LiteralTooLargeException>(() => framer.ReadCommandAsync(TestContext.Current.CancellationToken));
         Assert.Equal(0, _continuations);
     }
 
@@ -220,7 +220,7 @@ public class CommandFramerTests
         // Each literal alone is under the limit, their sum is not. Data is never needed: the check comes first.
         var framer = FromText($"a1 LOGIN {{{700_000}}}\r\n{new string('u', 700_000)} {{{700_000}}}\r\n");
 
-        await Assert.ThrowsAsync<LiteralTooLargeException>(() => framer.ReadCommandAsync());
+        await Assert.ThrowsAsync<LiteralTooLargeException>(() => framer.ReadCommandAsync(TestContext.Current.CancellationToken));
         Assert.Equal(1, _continuations);
     }
 
@@ -233,13 +233,13 @@ public class CommandFramerTests
             command.Append(new string('x', 100)).Append(" {0}\r\n");
         var framer = FromText(command.ToString());
 
-        await Assert.ThrowsAsync<LineTooLongException>(() => framer.ReadCommandAsync());
+        await Assert.ThrowsAsync<LineTooLongException>(() => framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task ReturnsNull_WhenConnectionClosesMidLiteral()
     {
         var framer = FromText("a1 LOGIN bob {6}\r\nsec");
-        Assert.Null(await framer.ReadCommandAsync());
+        Assert.Null(await framer.ReadCommandAsync(TestContext.Current.CancellationToken));
     }
 }

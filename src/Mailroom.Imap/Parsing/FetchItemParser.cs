@@ -10,7 +10,7 @@ internal static class FetchItemParser
     /// fetch-att / "(" fetch-att *(SP fetch-att) ")".
     /// </summary>
     /// <param name="reader">Positioned at the first character of the list.</param>
-    /// <returns>The requested items in the client's order.</returns>
+    /// <returns>The requested items in the client's order, without repetitions.</returns>
     /// <exception cref="FormatException">The list is invalid or contains an unsupported item.</exception>
     public static List<FetchItem> ParseItems(CommandReader reader)
     {
@@ -22,7 +22,8 @@ internal static class FetchItemParser
         while (reader.TrySkip(' '))
             items.Add(ParseItem(reader));
         reader.Expect(')');
-        return items;
+        // One command has room for thousands of BODY[], and each would send the whole message again.
+        return [.. items.Distinct()];
     }
 
     /// <summary>

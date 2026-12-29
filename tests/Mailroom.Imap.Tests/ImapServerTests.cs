@@ -31,16 +31,13 @@ public class ImapServerTests
         return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
     }
 
-    // Starts a TLS server on a free port. It cannot be stopped yet and runs until the test process ends.
-    private static IPEndPoint StartServer(X509Certificate2 certificate, TlsMode mode, IImapAuthenticator? authenticator = null)
+    // Starts a server on a free port. It stops together with the test.
+    private static IPEndPoint StartServer(X509Certificate2? certificate, TlsMode mode, IImapAuthenticator? authenticator = null)
     {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var endPoint = (IPEndPoint)probe.LocalEndpoint;
-        probe.Stop();
-
-        _ = new ImapServer(endPoint, authenticator ?? new BobOnly(), new InMemoryMailStore(), certificate, mode).RunAsync();
-        return endPoint;
+        var server = new ImapServer(new IPEndPoint(IPAddress.Loopback, 0), authenticator ?? new BobOnly(),
+            new InMemoryMailStore(), new ImapServerOptions { Certificate = certificate, TlsMode = mode });
+        _ = server.RunAsync(Token);
+        return server.EndPoint;
     }
 
     // Sends LOGIN and LOGOUT over TLS and returns everything the server answered until it closed the connection.
@@ -171,5 +168,156 @@ public class ImapServerTests
         await ReadLineAsync(tls);
         await tls.WriteAsync("a1 STARTTLS\r\n"u8.ToArray(), Token);
         Assert.Equal("a1 BAD STARTTLS is not available", await ReadLineAsync(tls));
+    }
+
+    private static Task WithinTenSeconds(Task task) => task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stop_SaysGoodbyeToEveryone_AndCompletes(bool withTls)
+    {
+        using X509Certificate2 certificate = CreateCertificate();
+        using var stop = new CancellationTokenSource();
+        var server = new ImapServer(new IPEndPoint(IPAddress.Loopback, 0), new BobOnly(), new InMemoryMailStore(),
+            new ImapServerOptions { Certificate = withTls ? certificate : null });
+        Task running = server.RunAsync(stop.Token);
+
+        async Task<Stream> ConnectAsync()
+        {
+            var client = new TcpClient();
+            await client.ConnectAsync(server.EndPoint, Token);
+            if (!withTls)
+                return client.GetStream();
+            var tls = new SslStream(client.GetStream(), false, (_, _, _, _) => true);
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost" }, Token);
+            return tls;
+        }
+
+        await using Stream waiting = await ConnectAsync();
+        await ReadLineAsync(waiting);
+        await using Stream idling = await ConnectAsync();
+        await ReadLineAsync(idling);
+        await idling.WriteAsync("a1 LOGIN bob x\r\na2 IDLE\r\n"u8.ToArray(), Token);
+        Assert.Equal("a1 OK LOGIN completed", await ReadLineAsync(idling));
+        Assert.Equal("+ idling", await ReadLineAsync(idling));
+
+        stop.Cancel();
+        foreach (Stream stream in new[] { waiting, idling })
+        {
+            Assert.Equal("* BYE Server is shutting down", await ReadLineAsync(stream));
+            Assert.Equal("", await ReadLineAsync(stream));   // closed
+        }
+        await WithinTenSeconds(running);
+
+        using var late = new TcpClient();
+        await Assert.ThrowsAsync<SocketException>(async () => await late.ConnectAsync(server.EndPoint, Token));
+    }
+
+    // Never answers a login, like a database that hangs.
+    private class HangingAuthenticator : IImapAuthenticator
+    {
+        public TaskCompletionSource Called { get; } = new();
+
+        public async Task<IImapUser?> AuthenticateAsync(string userName, string password, CancellationToken cancellationToken)
+        {
+            Called.SetResult();
+            await Task.Delay(Timeout.Infinite, CancellationToken.None);
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task Stop_CutsConnections_ThatTakeTooLong()
+    {
+        var authenticator = new HangingAuthenticator();
+        using var stop = new CancellationTokenSource();
+        var server = new ImapServer(new IPEndPoint(IPAddress.Loopback, 0), authenticator, new InMemoryMailStore(),
+            new ImapServerOptions { StopTimeout = TimeSpan.FromMilliseconds(50) });
+        Task running = server.RunAsync(stop.Token);
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(server.EndPoint, Token);
+        await client.GetStream().WriteAsync("a1 LOGIN bob x\r\n"u8.ToArray(), Token);
+        await WithinTenSeconds(authenticator.Called.Task);
+
+        stop.Cancel();
+        await WithinTenSeconds(running);
+    }
+
+    [Fact]
+    public async Task Run_Fails_WhenPortIsTaken()
+    {
+        IPEndPoint taken = StartServer(null, TlsMode.Implicit);
+        await Assert.ThrowsAsync<SocketException>(
+            () => new ImapServer(taken, new BobOnly(), new InMemoryMailStore()).RunAsync(Token));
+    }
+
+    [Fact]
+    public async Task SilentClient_IsDisconnected_SoonerBeforeLogin()
+    {
+        var server = new ImapServer(new IPEndPoint(IPAddress.Loopback, 0), new BobOnly(), new InMemoryMailStore(),
+            new ImapServerOptions { LoginTimeout = TimeSpan.FromMilliseconds(500), InactivityTimeout = TimeSpan.FromMilliseconds(1500) });
+        _ = server.RunAsync(Token);
+
+        async Task<TimeSpan> MeasureAsync(string input, string lastAnswer)
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(server.EndPoint, Token);
+            NetworkStream stream = client.GetStream();
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(input), Token);
+            while (!(await ReadLineAsync(stream)).StartsWith(lastAnswer)) { }
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Equal("* BYE Autologout, no command for too long", await ReadLineAsync(stream));
+            return watch.Elapsed;
+        }
+
+        // An unfinished command does not help: the limit is for the whole command.
+        TimeSpan[] times = await Task.WhenAll(
+            MeasureAsync("a1 LOGIN {3+}\r\nb", "* OK"), MeasureAsync("a1 LOGIN bob x\r\n", "a1 OK"));
+        Assert.True(times[0] < times[1], $"before login {times[0]}, after {times[1]}");
+    }
+
+    private class ThrowingAuthenticator : IImapAuthenticator
+    {
+        public Task<IImapUser?> AuthenticateAsync(string userName, string password, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("database is down");
+    }
+
+    [Fact]
+    public async Task OnError_ReceivesWhatTheClientIsNotTold()
+    {
+        var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var server = new ImapServer(new IPEndPoint(IPAddress.Loopback, 0), new ThrowingAuthenticator(), new InMemoryMailStore(),
+            new ImapServerOptions { OnError = (message, ex) => errors.Enqueue($"{message}: {ex.Message}") });
+        _ = server.RunAsync(Token);
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(server.EndPoint, Token);
+        await client.GetStream().WriteAsync("a1 LOGIN bob x\r\n"u8.ToArray(), Token);
+        await ReadLineAsync(client.GetStream());
+        Assert.Equal("a1 NO [UNAVAILABLE] Authentication is temporarily unavailable", await ReadLineAsync(client.GetStream()));
+        Assert.Equal(["Authenticator failed: database is down"], errors);
+    }
+
+    [Fact]
+    public async Task MaxConnections_MakesTheNextClientWait()
+    {
+        var server = new ImapServer(new IPEndPoint(IPAddress.Loopback, 0), new BobOnly(), new InMemoryMailStore(),
+            new ImapServerOptions { MaxConnections = 1 });
+        _ = server.RunAsync(Token);
+
+        using var first = new TcpClient();
+        await first.ConnectAsync(server.EndPoint, Token);
+        Assert.StartsWith("* OK", await ReadLineAsync(first.GetStream()));
+
+        using var second = new TcpClient();
+        await second.ConnectAsync(server.EndPoint, Token);
+        Task<string> greeting = ReadLineAsync(second.GetStream());
+        await Task.Delay(200, Token);
+        Assert.False(greeting.IsCompleted);
+
+        first.Close();
+        Assert.StartsWith("* OK", await greeting.WaitAsync(TimeSpan.FromSeconds(10), Token));
     }
 }

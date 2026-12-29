@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Mailroom.Imap;
 
 /// <summary>
@@ -41,8 +43,18 @@ public record StartTlsCommand(string Tag) : Command(Tag);
 /// </summary>
 /// <param name="Tag">Echoed by the server in the tagged response.</param>
 /// <param name="User">User name, one char per byte.</param>
-/// <param name="Password">Password, one char per byte. Beware: ToString() of a record prints it.</param>
-public record LoginCommand(string Tag, string User, string Password) : Command(Tag);
+/// <param name="Password">Password, one char per byte.</param>
+public record LoginCommand(string Tag, string User, string Password) : Command(Tag)
+{
+    /// <summary>
+    /// Used by ToString(). The generated method would print the password, and sooner or later it would end up in a log.
+    /// </summary>
+    protected override bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append($"Tag = {Tag}, User = {User}, Password = ***");
+        return true;
+    }
+}
 
 /// <summary>
 /// SELECT: open a mailbox.

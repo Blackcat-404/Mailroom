@@ -90,4 +90,17 @@ public class FetchItemParserTests
     {
         Assert.Throws<CommandParseException>(() => CommandParser.Parse(input));
     }
+
+    [Fact]
+    public void Drops_RepeatedItems()
+    {
+        var fetch = (UidFetchCommand)CommandParser.Parse(
+            "a1 UID FETCH 1 (BODY.PEEK[] UID BODY.PEEK[] UID BODY[] " +
+            "BODY.PEEK[HEADER.FIELDS (DATE)] BODY.PEEK[HEADER.FIELDS (date)] BODY.PEEK[HEADER.FIELDS (FROM)])\r\n");
+        Assert.Equal(
+        [
+            new BodyItem(true, null), new UidItem(), new BodyItem(false, null),
+            new BodyItem(true, ["DATE"]), new BodyItem(true, ["FROM"]),
+        ], fetch.Items);
+    }
 }

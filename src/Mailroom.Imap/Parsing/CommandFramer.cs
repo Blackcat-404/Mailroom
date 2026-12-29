@@ -50,10 +50,11 @@ public class CommandFramer
     /// <summary>
     /// Reads the next command, waiting for the client as long as needed.
     /// </summary>
+    /// <param name="cancellationToken">Stops waiting. The command may have been read in part, so do not read again.</param>
     /// <returns>The command including its final CRLF, or null when the client has closed the connection.</returns>
     /// <exception cref="LineTooLongException">The lines of the command exceed the limit.</exception>
     /// <exception cref="LiteralTooLargeException">The literals of the command announce more data than allowed.</exception>
-    public async Task<string?> ReadCommandAsync()
+    public async Task<string?> ReadCommandAsync(CancellationToken cancellationToken = default)
     {
         var command = new StringBuilder();
         long lineBytes = 0;
@@ -61,7 +62,7 @@ public class CommandFramer
 
         while (true)
         {
-            string? line = await ReadLineAsync(MaxLineLength - lineBytes);
+            string? line = await ReadLineAsync(MaxLineLength - lineBytes, cancellationToken);
             if (line == null)
                 return null;
 
@@ -82,7 +83,7 @@ public class CommandFramer
             if (!nonSync)
                 await _requestContinuation();
 
-            string? literal = await ReadLiteralAsync(length);
+            string? literal = await ReadLiteralAsync(length, cancellationToken);
             if (literal == null)
                 return null;
             command.Append(literal);
@@ -93,21 +94,24 @@ public class CommandFramer
     /// Reads one line that is not a command: the DONE that ends IDLE. Unlike <see cref="ReadCommandAsync"/>
     /// it does not look for literals, so it never asks for a continuation.
     /// </summary>
+    /// <param name="cancellationToken">Stops waiting.</param>
     /// <returns>The line with its CRLF, or null when the client has closed the connection.</returns>
     /// <exception cref="LineTooLongException">The line exceeds the limit.</exception>
-    public Task<string?> ReadLineAsync() => ReadLineAsync(MaxLineLength);
+    public Task<string?> ReadLineAsync(CancellationToken cancellationToken = default) =>
+        ReadLineAsync(MaxLineLength, cancellationToken);
 
     /// <summary>
     /// Reads up to and including the next CRLF.
     /// </summary>
     /// <param name="limit">How many bytes this line may take: what earlier lines of the same command have left.</param>
+    /// <param name="cancellationToken">Stops waiting.</param>
     /// <returns>The line with its CRLF, or null when the client has closed the connection.</returns>
     /// <exception cref="LineTooLongException">The line grows past the limit and still has no CRLF.</exception>
-    private async Task<string?> ReadLineAsync(long limit)
+    private async Task<string?> ReadLineAsync(long limit, CancellationToken cancellationToken)
     {
         while (true)
         {
-            ReadResult result = await _reader.ReadAsync();
+            ReadResult result = await _reader.ReadAsync(cancellationToken);
             ReadOnlySequence<byte> buffer = result.Buffer;
 
             if (TryReadLine(buffer, _scanned, out string? line, out SequencePosition afterLine))
@@ -139,15 +143,16 @@ public class CommandFramer
     /// Reads the data of a literal: exactly the given number of bytes, CRLFs included.
     /// </summary>
     /// <param name="length">The N from the literal header.</param>
+    /// <param name="cancellationToken">Stops waiting.</param>
     /// <returns>The data, or null when the client has closed the connection.</returns>
-    private async Task<string?> ReadLiteralAsync(long length)
+    private async Task<string?> ReadLiteralAsync(long length, CancellationToken cancellationToken)
     {
         if (length == 0)
             return "";
 
         while (true)
         {
-            ReadResult result = await _reader.ReadAsync();
+            ReadResult result = await _reader.ReadAsync(cancellationToken);
             ReadOnlySequence<byte> buffer = result.Buffer;
 
             if (buffer.Length >= length)

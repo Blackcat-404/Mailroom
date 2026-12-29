@@ -5,11 +5,8 @@ namespace Mailroom.Imap;
 // How a client learns about changes it did not make: NOOP and IDLE.
 public partial class ImapSession
 {
-    /// <summary>
-    /// How often an idling client hears "* OK Still here". Delta Chat gives up after 5 minutes of silence,
-    /// and routers forget quiet connections. It is also how the server notices that the client is gone.
-    /// </summary>
-    public TimeSpan IdleKeepAlive { get; init; } = TimeSpan.FromMinutes(2);
+    /// <inheritdoc cref="ImapServerOptions.IdleKeepAlive"/>
+    public TimeSpan IdleKeepAlive { get; init; } = new ImapServerOptions().IdleKeepAlive;
 
     /// <summary>
     /// NOOP: does nothing itself, but is the client's way to ask for news without IDLE.
@@ -47,7 +44,7 @@ public partial class ImapSession
         catch (Exception ex)
         {
             // Foreign code, so anything may come out. The details go to the log, not to the client.
-            Console.Error.WriteLine($"Mail store failed: {ex}");
+            OnError("Mail store failed", ex);
             await _writer.WriteLineAsync($"{idle.Tag} NO [UNAVAILABLE] IDLE is temporarily unavailable");
             return;
         }
@@ -66,7 +63,7 @@ public partial class ImapSession
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"Mail store failed: {ex}");
+                OnError("Mail store failed", ex);
             }
         }
     }
@@ -81,7 +78,7 @@ public partial class ImapSession
         using var timer = new PeriodicTimer(IdleKeepAlive);
 
         // Each task is replaced only after it has completed: a second read while one is pending is not allowed.
-        Task<string?> line = _framer.ReadLineAsync();
+        Task<string?> line = _framer.ReadLineAsync(_stopping);
         Task<bool> change = changes.ReadAsync().AsTask();
         Task<bool> tick = timer.WaitForNextTickAsync().AsTask();
 
@@ -132,6 +129,11 @@ public partial class ImapSession
             await CloseAfterBadInputAsync(ex);
             return;
         }
+        catch (OperationCanceledException)
+        {
+            await SayGoodbyeAsync();
+            return;
+        }
 
         if (text is null)
         {
@@ -163,7 +165,7 @@ public partial class ImapSession
         catch (Exception ex)
         {
             // Foreign code, so anything may come out. The client loses nothing: the next comparison finds the same changes.
-            Console.Error.WriteLine($"Mail store failed: {ex}");
+            OnError("Mail store failed", ex);
             return false;
         }
 

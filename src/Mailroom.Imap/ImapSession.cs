@@ -54,6 +54,11 @@ public partial class ImapSession
     /// </summary>
     private SslStream? _tls;
 
+    /// <summary>
+    /// Set when the server is stopping. Interrupts waiting for the client, never a command already running.
+    /// </summary>
+    private CancellationToken _stopping;
+
     private SessionState _state = SessionState.NotAuthenticated;
 
     /// <summary>
@@ -92,6 +97,15 @@ public partial class ImapSession
         UseStream(stream);
     }
 
+    /// <inheritdoc cref="ImapServerOptions.LoginTimeout"/>
+    public TimeSpan LoginTimeout { get; init; } = new ImapServerOptions().LoginTimeout;
+
+    /// <inheritdoc cref="ImapServerOptions.InactivityTimeout"/>
+    public TimeSpan InactivityTimeout { get; init; } = new ImapServerOptions().InactivityTimeout;
+
+    /// <inheritdoc cref="ImapServerOptions.OnError"/>
+    public Action<string, Exception> OnError { get; init; } = new ImapServerOptions().OnError;
+
     /// <summary>
     /// Makes the session read from and write to this stream, with nothing left over from the previous one.
     /// </summary>
@@ -105,13 +119,15 @@ public partial class ImapSession
     }
 
     /// <summary>
-    /// Greets the client and serves its commands until it logs out or disconnects.
+    /// Greets the client and serves its commands until it logs out, disconnects or stays silent for too long.
     /// </summary>
+    /// <param name="cancellationToken">The server is stopping: finish the running command, say goodbye and end.</param>
     /// <exception cref="IOException">The connection broke.</exception>
     /// <exception cref="AuthenticationException">The TLS handshake after STARTTLS failed.</exception>
     /// <exception cref="OperationCanceledException">The TLS handshake after STARTTLS took too long.</exception>
-    public async Task RunAsync()
+    public async Task RunAsync(CancellationToken cancellationToken = default)
     {
+        _stopping = cancellationToken;
         try
         {
             await _writer.WriteLineAsync($"* OK [CAPABILITY {Capabilities}] Mailroom ready");
@@ -136,9 +152,16 @@ public partial class ImapSession
         while (_state != SessionState.Logout)
         {
             string? text;
+            using var waiting = CancellationTokenSource.CreateLinkedTokenSource(_stopping);
+            waiting.CancelAfter(_state == SessionState.NotAuthenticated ? LoginTimeout : InactivityTimeout);
             try
             {
-                text = await _framer.ReadCommandAsync();
+                text = await _framer.ReadCommandAsync(waiting.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                await SayGoodbyeAsync();
+                return;
             }
             catch (Exception ex) when (ex is LineTooLongException or LiteralTooLargeException)
             {
@@ -205,6 +228,17 @@ public partial class ImapSession
     }
 
     /// <summary>
+    /// Ends the session from the server's side: the server is stopping, or the client was silent for too long.
+    /// </summary>
+    private async Task SayGoodbyeAsync()
+    {
+        await _writer.WriteLineAsync(_stopping.IsCancellationRequested
+            ? "* BYE Server is shutting down"
+            : "* BYE Autologout, no command for too long");
+        _state = SessionState.Logout;
+    }
+
+    /// <summary>
     /// Ends the session after input that is too long. Where it ends is unknown,
     /// so the stream cannot be resynchronized: report and close.
     /// </summary>
@@ -228,7 +262,7 @@ public partial class ImapSession
         }
 
         await _writer.WriteLineAsync($"{startTls.Tag} OK Begin TLS negotiation now");
-        _tls = await TlsHandshake.AcceptAsync(_stream, _startTlsCertificate);
+        _tls = await TlsHandshake.AcceptAsync(_stream, _startTlsCertificate, _stopping);
         _startTlsCertificate = null;
 
         // RFC 9051 #6.2.1: whatever came in plaintext after STARTTLS must be thrown away. Someone in between could
@@ -265,7 +299,7 @@ public partial class ImapSession
         catch (Exception ex)
         {
             // Foreign code, so anything may come out. The details go to the log, not to the client.
-            Console.Error.WriteLine($"Authenticator failed: {ex}");
+            OnError("Authenticator failed", ex);
             await _writer.WriteLineAsync($"{login.Tag} NO [UNAVAILABLE] Authentication is temporarily unavailable");
             return;
         }
@@ -310,7 +344,7 @@ public partial class ImapSession
         catch (Exception ex)
         {
             // Foreign code, so anything may come out. The details go to the log, not to the client.
-            Console.Error.WriteLine($"Mail store failed: {ex}");
+            OnError("Mail store failed", ex);
             await _writer.WriteLineAsync($"{select.Tag} NO [UNAVAILABLE] Mailbox is temporarily unavailable");
             return;
         }
@@ -400,7 +434,7 @@ public partial class ImapSession
             catch (Exception ex)
             {
                 // Foreign code, so anything may come out. The details go to the log, not to the client.
-                Console.Error.WriteLine($"Mail store failed: {ex}");
+                OnError("Mail store failed", ex);
                 await _writer.WriteLineAsync($"{fetch.Tag} NO [UNAVAILABLE] Message is temporarily unavailable");
                 return;
             }
@@ -484,7 +518,7 @@ public partial class ImapSession
             catch (Exception ex)
             {
                 // Foreign code, so anything may come out. The details go to the log, not to the client.
-                Console.Error.WriteLine($"Mail store failed: {ex}");
+                OnError("Mail store failed", ex);
                 await _writer.WriteLineAsync($"{store.Tag} NO [UNAVAILABLE] Flags cannot be changed now");
                 return;
             }
@@ -523,7 +557,7 @@ public partial class ImapSession
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Mail store failed: {ex}");
+            OnError("Mail store failed", ex);
             // RFC 9051 #6.4.1 knows no tagged NO for CLOSE, so this is an untagged warning. The mailbox closes anyway;
             // the messages keep \Deleted, and the next CLOSE removes them.
             await _writer.WriteLineAsync("* NO [UNAVAILABLE] Deleted messages could not be removed now");

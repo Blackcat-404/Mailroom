@@ -123,4 +123,10 @@ public class CommandParserTests
     {
         Assert.Throws<CommandParseException>(() => CommandParser.Parse(input));
     }
+
+    [Fact]
+    public void Login_DoesNotPrintThePassword()
+    {
+        Assert.Equal("LoginCommand { Tag = a1, User = bob, Password = *** }", new LoginCommand("a1", "bob", "secret").ToString());
+    }
 }
