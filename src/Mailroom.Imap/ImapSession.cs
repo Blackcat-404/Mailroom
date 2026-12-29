@@ -25,9 +25,11 @@ public class ImapSession
     private const string Capabilities = "IMAP4rev1";
 
     /// <summary>
-    /// The flags every mailbox supports, as listed in the answer to SELECT.
+    /// The flags every mailbox supports, as listed in the answer to SELECT. Others are not stored.
     /// </summary>
-    private const string SystemFlags = @"\Answered \Flagged \Deleted \Seen \Draft";
+    private static readonly string[] SystemFlags = [@"\Answered", @"\Flagged", @"\Deleted", Seen, @"\Draft"];
+
+    private const string Seen = @"\Seen";
 
     private readonly CommandFramer _framer;
     private readonly Stream _stream;
@@ -43,10 +45,16 @@ public class ImapSession
     private IImapUser? _user;
 
     /// <summary>
-    /// The selected mailbox as this client knows it; null unless the state is Selected.
-    /// A message's sequence number is its position here, not in the store.
+    /// The selected mailbox as it was when SELECT opened it; null unless the state is Selected.
+    /// For its messages use <see cref="_messages"/>, which is kept up to date.
     /// </summary>
     private MailboxSnapshot? _mailbox;
+
+    /// <summary>
+    /// The messages of the selected mailbox as this client knows them.
+    /// A message's sequence number is its position here, not in the store.
+    /// </summary>
+    private List<MessageInfo> _messages = [];
 
     /// <summary>
     /// Creates a session; the conversation starts in <see cref="RunAsync"/>.
@@ -125,6 +133,12 @@ public class ImapSession
                 case UidFetchCommand c:
                     await HandleUidFetchAsync(c);
                     break;
+                case UidStoreCommand c:
+                    await HandleUidStoreAsync(c);
+                    break;
+                case CloseCommand c:
+                    await HandleCloseAsync(c);
+                    break;
                 default:
                     // The parser returned a command this switch does not handle: a bug in Mailroom, not in the client.
                     throw new InvalidOperationException($"No handler for {command.GetType().Name}");
@@ -185,8 +199,7 @@ public class ImapSession
         // RFC 9051 #6.3.2: the previous mailbox is closed first, even if opening the new one then fails.
         if (_state == SessionState.Selected)
         {
-            _mailbox = null;
-            _state = SessionState.Authenticated;
+            LeaveMailbox();
             await _writer.WriteLineAsync("* OK [CLOSED] Previous mailbox closed");
         }
 
@@ -212,10 +225,12 @@ public class ImapSession
         }
 
         _mailbox = mailbox;
+        _messages = [.. mailbox.Messages];
         _state = SessionState.Selected;
 
-        await _writer.WriteLineAsync($"* FLAGS ({SystemFlags})");
-        await _writer.WriteLineAsync($"* OK [PERMANENTFLAGS ({SystemFlags})] Flags permitted");
+        string flags = string.Join(' ', SystemFlags);
+        await _writer.WriteLineAsync($"* FLAGS ({flags})");
+        await _writer.WriteLineAsync($"* OK [PERMANENTFLAGS ({flags})] Flags permitted");
         await _writer.WriteLineAsync($"* {mailbox.Messages.Count} EXISTS");
         // Required by IMAP4rev1 (RFC 3501 #6.3.1), removed in rev2. Mailroom does not track \Recent.
         await _writer.WriteLineAsync("* 0 RECENT");
@@ -237,8 +252,7 @@ public class ImapSession
     {
         for (int i = 0; i < messages.Count; i++)
         {
-            // Flag names are case-insensitive.
-            if (!messages[i].Flags.Contains(@"\Seen", StringComparer.OrdinalIgnoreCase))
+            if (!IsSeen(messages[i]))
                 return i + 1;
         }
         return 0;
@@ -249,52 +263,59 @@ public class ImapSession
     /// </summary>
     private async Task HandleUidFetchAsync(UidFetchCommand fetch)
     {
-        if (_state is not (SessionState.Authenticated or SessionState.Selected))
+        if (_mailbox is null)
         {
-            await _writer.WriteLineAsync($"{fetch.Tag} BAD Log in first");
+            await RefuseWithoutMailboxAsync(fetch.Tag);
             return;
         }
 
-        if (_state == SessionState.Authenticated || _mailbox is null)
-        {
-            await _writer.WriteLineAsync($"{fetch.Tag} BAD Select mailbox first");
-            return;
-        }
+        bool needsContent = fetch.Items.Any(item => item is BodyItem);
+        // RFC 9051 #6.4.5: BODY[...] marks the message as seen, BODY.PEEK[...] does not.
+        bool marksSeen = fetch.Items.Any(item => item is BodyItem { Peek: false });
+        bool wantsFlags = fetch.Items.Any(item => item is FlagsItem);
 
         bool someExpunged = false;
 
-        for (int i = 0; i < _mailbox.Messages.Count; i++)
+        for (int i = 0; i < _messages.Count; i++)
         {
-            MessageInfo message = _mailbox.Messages[i];
+            MessageInfo message = _messages[i];
 
             // "*" is the largest UID that exists. UidNext - 1 may belong to a message deleted long ago.
-            if (!CheckUid(fetch.Uids, message.Uid, maxUid: _mailbox.Messages[^1].Uid)) continue;
+            if (!CheckUid(fetch.Uids, message.Uid, maxUid: _messages[^1].Uid)) continue;
 
-            // Read before writing anything: a failure must not leave half a response behind.
-            ReadOnlyMemory<byte> content = default;
-            if (fetch.Items.Any(item => item is BodyItem))
+            // Ask the store before writing anything: a failure must not leave half a response behind.
+            ReadOnlyMemory<byte>? content = null;
+            IReadOnlyList<string>? newFlags = null;
+            bool becomesSeen = marksSeen && !IsSeen(message);
+            try
             {
-                ReadOnlyMemory<byte>? stored;
-                try
-                {
-                    stored = await _store.ReadMessageAsync(
+                if (needsContent)
+                    content = await _store.ReadMessageAsync(
                         _user!, _mailbox.Name, _mailbox.UidValidity, message.Uid, CancellationToken.None);
-                }
-                catch (Exception ex)
-                {
-                    // Foreign code, so anything may come out. The details go to the log, not to the client.
-                    Console.Error.WriteLine($"Mail store failed: {ex}");
-                    await _writer.WriteLineAsync($"{fetch.Tag} NO [UNAVAILABLE] Message is temporarily unavailable");
-                    return;
-                }
 
-                if (stored is null)
-                {
-                    someExpunged = true;
-                    continue;
-                }
-                content = stored.Value;
+                // Only after a successful read: a message the client did not get must not become seen.
+                if (becomesSeen && content is not null)
+                    newFlags = await _store.ChangeFlagsAsync(
+                        _user!, _mailbox.Name, _mailbox.UidValidity, message.Uid,
+                        FlagChange.Add, [Seen], CancellationToken.None);
             }
+            catch (Exception ex)
+            {
+                // Foreign code, so anything may come out. The details go to the log, not to the client.
+                Console.Error.WriteLine($"Mail store failed: {ex}");
+                await _writer.WriteLineAsync($"{fetch.Tag} NO [UNAVAILABLE] Message is temporarily unavailable");
+                return;
+            }
+
+            // The store returned null: the message is gone.
+            if ((needsContent && content is null) || (becomesSeen && newFlags is null))
+            {
+                someExpunged = true;
+                continue;
+            }
+
+            if (newFlags is not null)
+                _messages[i] = message = message with { Flags = newFlags };
 
             // The sequence number is the position in this session's view. UID is always included,
             // even when the client did not ask for it (RFC 9051 #6.4.9).
@@ -314,13 +335,16 @@ public class ImapSession
                         await _writer.WriteAsync($" RFC822.SIZE {message.Size}");
                         break;
                     case BodyItem body:
-                        // TODO: without PEEK this must also set \Seen; needs flag changes in IMailStore (UID STORE).
-                        await WriteBodyAsync(body, content);
+                        await WriteBodyAsync(body, content!.Value);
                         break;
                     default:
                         throw new InvalidOperationException($"No answer for {item.GetType().Name}");
                 }
             }
+
+            // The client did not ask for flags, but BODY[...] has just changed them.
+            if (becomesSeen && !wantsFlags)
+                await _writer.WriteAsync($" FLAGS ({string.Join(' ', message.Flags)})");
 
             await _writer.WriteLineAsync(")");
         }
@@ -330,6 +354,111 @@ public class ImapSession
             ? $"{fetch.Tag} NO [EXPUNGEISSUED] Some messages no longer exist"
             : $"{fetch.Tag} OK UID FETCH completed");
     }
+
+    /// <summary>
+    /// UID STORE: changes flags and, unless .SILENT was used, reports the result for every message.
+    /// </summary>
+    private async Task HandleUidStoreAsync(UidStoreCommand store)
+    {
+        if (_mailbox is null)
+        {
+            await RefuseWithoutMailboxAsync(store.Tag);
+            return;
+        }
+
+        // RFC 9051 #7.1, PERMANENTFLAGS: a flag that is not in that list may be ignored. The response shows the
+        // real flags, so the client sees it. Taken from our list, the names also have one spelling and no duplicates.
+        string[] flags = [.. SystemFlags.Where(f => store.Flags.Contains(f, StringComparer.OrdinalIgnoreCase))];
+
+        bool someExpunged = false;
+
+        for (int i = 0; i < _messages.Count; i++)
+        {
+            MessageInfo message = _messages[i];
+            if (!CheckUid(store.Uids, message.Uid, maxUid: _messages[^1].Uid)) continue;
+
+            IReadOnlyList<string>? newFlags;
+            try
+            {
+                newFlags = await _store.ChangeFlagsAsync(
+                    _user!, _mailbox.Name, _mailbox.UidValidity, message.Uid, store.Change, flags, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                // Foreign code, so anything may come out. The details go to the log, not to the client.
+                Console.Error.WriteLine($"Mail store failed: {ex}");
+                await _writer.WriteLineAsync($"{store.Tag} NO [UNAVAILABLE] Flags cannot be changed now");
+                return;
+            }
+
+            if (newFlags is null)
+            {
+                someExpunged = true;
+                continue;
+            }
+
+            _messages[i] = message with { Flags = newFlags };
+            if (!store.Silent)
+                await _writer.WriteLineAsync($"* {i + 1} FETCH (UID {message.Uid} FLAGS ({string.Join(' ', newFlags)}))");
+        }
+
+        // RFC 2180 #4.2: NO when some messages are gone, but OK for .SILENT.
+        await _writer.WriteLineAsync(someExpunged && !store.Silent
+            ? $"{store.Tag} NO [EXPUNGEISSUED] Some messages no longer exist"
+            : $"{store.Tag} OK UID STORE completed");
+    }
+
+    /// <summary>
+    /// CLOSE: removes messages marked \Deleted and moves the session back to Authenticated.
+    /// </summary>
+    private async Task HandleCloseAsync(CloseCommand close)
+    {
+        if (_mailbox is null)
+        {
+            await RefuseWithoutMailboxAsync(close.Tag);
+            return;
+        }
+
+        try
+        {
+            await _store.ExpungeAsync(_user!, _mailbox.Name, _mailbox.UidValidity, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Mail store failed: {ex}");
+            // RFC 9051 #6.4.1 knows no tagged NO for CLOSE, so this is an untagged warning. The mailbox closes anyway;
+            // the messages keep \Deleted, and the next CLOSE removes them.
+            await _writer.WriteLineAsync("* NO [UNAVAILABLE] Deleted messages could not be removed now");
+        }
+
+        LeaveMailbox();
+        // No untagged EXPUNGE here: CLOSE removes messages silently.
+        await _writer.WriteLineAsync($"{close.Tag} OK CLOSE completed");
+    }
+
+    /// <summary>
+    /// Moves the session from Selected back to Authenticated.
+    /// </summary>
+    private void LeaveMailbox()
+    {
+        _mailbox = null;
+        _messages = [];
+        _state = SessionState.Authenticated;
+    }
+
+    /// <summary>
+    /// Answers a command that needs a selected mailbox when there is none.
+    /// </summary>
+    private Task RefuseWithoutMailboxAsync(string tag) =>
+        _writer.WriteLineAsync(_state == SessionState.NotAuthenticated
+            ? $"{tag} BAD Log in first"
+            : $"{tag} BAD Select mailbox first");
+
+    /// <summary>
+    /// Checks for the \Seen flag. Flag names are case-insensitive.
+    /// </summary>
+    private static bool IsSeen(MessageInfo message) =>
+        message.Flags.Contains(Seen, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Writes one BODY[...] item: its name, then the bytes as a literal.

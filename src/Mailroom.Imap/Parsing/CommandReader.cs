@@ -275,6 +275,33 @@ public class CommandReader
     }
 
     /// <summary>
+    /// Reads the flags of STORE (RFC 9051 #9): "(" [flag *(SP flag)] ")", or at least one flag without parentheses.
+    /// </summary>
+    /// <returns>The flags in the client's order; empty for "()".</returns>
+    /// <exception cref="FormatException">The list is invalid.</exception>
+    public List<string> ReadFlags()
+    {
+        bool inParentheses = TrySkip('(');
+        // "FLAGS ()" is valid and clears all flags.
+        if (inParentheses && TrySkip(')'))
+            return [];
+
+        var flags = new List<string> { ReadFlag() };
+        while (TrySkip(' '))
+            flags.Add(ReadFlag());
+
+        if (inParentheses)
+            Expect(')');
+        return flags;
+    }
+
+    /// <summary>
+    /// Reads one flag: \Seen or a keyword such as $Junk. The backslash is not an ATOM-CHAR, so it is read separately.
+    /// </summary>
+    private string ReadFlag() =>
+        TrySkip('\\') ? '\\' + ReadAtom() : ReadAtom();
+
+    /// <summary>
     /// Steps past the given character.
     /// </summary>
     /// <param name="expected">The character that must come next.</param>

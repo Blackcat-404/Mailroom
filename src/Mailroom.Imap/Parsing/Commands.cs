@@ -46,3 +46,20 @@ public record SelectCommand(string Tag, string Mailbox) : Command(Tag);
 /// <param name="Uids">Which messages.</param>
 /// <param name="Items">What to return for each of them.</param>
 public record UidFetchCommand(string Tag, IReadOnlyList<UidRange> Uids, IReadOnlyList<FetchItem> Items) : Command(Tag);
+
+/// <summary>
+/// UID STORE: change flags of messages chosen by UID.
+/// </summary>
+/// <param name="Tag">Echoed by the server in the tagged response.</param>
+/// <param name="Uids">Which messages.</param>
+/// <param name="Change">Add, remove or replace.</param>
+/// <param name="Flags">Flags as the client sent them; may include ones Mailroom does not support.</param>
+/// <param name="Silent">True for the .SILENT form: the client does not want to see the resulting flags.</param>
+public record UidStoreCommand(
+    string Tag, IReadOnlyList<UidRange> Uids, FlagChange Change, IReadOnlyList<string> Flags, bool Silent) : Command(Tag);
+
+/// <summary>
+/// CLOSE: remove messages marked \Deleted and leave the mailbox.
+/// </summary>
+/// <param name="Tag">Echoed by the server in the tagged response.</param>
+public record CloseCommand(string Tag) : Command(Tag);

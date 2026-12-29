@@ -95,6 +95,50 @@ public class InMemoryMailStore : IMailStore
         }
     }
 
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<string>?> ChangeFlagsAsync(
+        IImapUser user, string mailbox, uint uidValidity, uint uid,
+        FlagChange change, IReadOnlyList<string> flags, CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            Mailbox? box = _mailboxes.GetValueOrDefault((user.Name, mailbox));
+            if (box is null || uidValidity != _uidValidity)
+                return Task.FromResult<IReadOnlyList<string>?>(null);
+
+            int index = box.Messages.FindIndex(m => m.Uid == uid);
+            if (index < 0)
+                return Task.FromResult<IReadOnlyList<string>?>(null);
+
+            StoredMessage message = box.Messages[index];
+            // Flag names are case-insensitive.
+            string[] changed = change switch
+            {
+                FlagChange.Add => [.. message.Flags.Union(flags, StringComparer.OrdinalIgnoreCase)],
+                FlagChange.Remove => [.. message.Flags.Except(flags, StringComparer.OrdinalIgnoreCase)],
+                FlagChange.Replace => [.. flags],
+                _ => throw new ArgumentOutOfRangeException(nameof(change)),
+            };
+
+            // A new object with a new array: snapshots given out earlier still hold the old array and must not change.
+            box.Messages[index] = message with { Flags = changed };
+            return Task.FromResult<IReadOnlyList<string>?>(changed);
+        }
+    }
+
+    /// <inheritdoc/>
+    public Task ExpungeAsync(IImapUser user, string mailbox, uint uidValidity, CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            Mailbox? box = _mailboxes.GetValueOrDefault((user.Name, mailbox));
+            // UidNext stays as it is, so the UIDs of removed messages are never given out again.
+            if (box is not null && uidValidity == _uidValidity)
+                box.Messages.RemoveAll(m => m.Flags.Contains(@"\Deleted", StringComparer.OrdinalIgnoreCase));
+            return Task.CompletedTask;
+        }
+    }
+
     /// <summary>
     /// Finds a mailbox or creates it. Call only while holding the lock.
     /// </summary>

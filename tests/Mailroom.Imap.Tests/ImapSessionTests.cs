@@ -32,6 +32,14 @@ public class ImapSessionTests
         public Task<ReadOnlyMemory<byte>?> ReadMessageAsync(
             IImapUser user, string mailbox, uint uidValidity, uint uid, CancellationToken cancellationToken) =>
             throw new IOException("disk is gone");
+
+        public Task<IReadOnlyList<string>?> ChangeFlagsAsync(
+            IImapUser user, string mailbox, uint uidValidity, uint uid,
+            FlagChange change, IReadOnlyList<string> flags, CancellationToken cancellationToken) =>
+            throw new IOException("disk is gone");
+
+        public Task ExpungeAsync(IImapUser user, string mailbox, uint uidValidity, CancellationToken cancellationToken) =>
+            throw new IOException("disk is gone");
     }
 
     // Lists messages 5 and 9 although UIDNEXT is 20. Message 5 is already gone when it is read, message 9 fails.
@@ -43,6 +51,14 @@ public class ImapSessionTests
         public Task<ReadOnlyMemory<byte>?> ReadMessageAsync(
             IImapUser user, string mailbox, uint uidValidity, uint uid, CancellationToken cancellationToken) =>
             uid == 5 ? Task.FromResult<ReadOnlyMemory<byte>?>(null) : throw new IOException("disk is gone");
+
+        public Task<IReadOnlyList<string>?> ChangeFlagsAsync(
+            IImapUser user, string mailbox, uint uidValidity, uint uid,
+            FlagChange change, IReadOnlyList<string> flags, CancellationToken cancellationToken) =>
+            uid == 5 ? Task.FromResult<IReadOnlyList<string>?>(null) : throw new IOException("disk is gone");
+
+        public Task ExpungeAsync(IImapUser user, string mailbox, uint uidValidity, CancellationToken cancellationToken) =>
+            throw new IOException("disk is gone");
     }
 
     private readonly FakeAuthenticator _authenticator = new();
@@ -195,8 +211,8 @@ public class ImapSessionTests
         Assert.Equal(["a2 NO [UNAVAILABLE] Mailbox is temporarily unavailable", "a3 OK NOOP completed"], answers[1..]);
     }
 
-    // Logs in, selects INBOX, sends one command tagged a3 and returns the raw answer to it.
-    private async Task<string> FetchAsync(string command, IMailStore? store = null)
+    // Logs in, selects INBOX, sends the given commands (the first one is tagged a3) and returns the raw answers.
+    private async Task<string> InInboxAsync(string command, IMailStore? store = null)
     {
         string output = await TalkRawAsync($"a1 LOGIN bob secret\r\na2 SELECT INBOX\r\na3 {command}\r\n", store);
         const string selected = "SELECT completed\r\n";
@@ -213,7 +229,7 @@ public class ImapSessionTests
             "* 1 FETCH (UID 1 FLAGS (\\Seen \\Flagged) RFC822.SIZE 10)\r\n" +
             "* 2 FETCH (UID 2 FLAGS () RFC822.SIZE 20)\r\n" +
             "a3 OK UID FETCH completed\r\n",
-            await FetchAsync("UID FETCH 1:* (FLAGS UID RFC822.SIZE)"));
+            await InInboxAsync("UID FETCH 1:* (FLAGS UID RFC822.SIZE)"));
     }
 
     [Theory]
@@ -229,13 +245,13 @@ public class ImapSessionTests
 
         IEnumerable<string> lines = expected.Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .Select(uid => $"* {uid} FETCH (UID {uid})\r\n");
-        Assert.Equal(string.Concat(lines) + "a3 OK UID FETCH completed\r\n", await FetchAsync($"UID FETCH {uids} UID"));
+        Assert.Equal(string.Concat(lines) + "a3 OK UID FETCH completed\r\n", await InInboxAsync($"UID FETCH {uids} UID"));
     }
 
     [Fact]
     public async Task UidFetch_StarIsTheLargestExistingUid()
     {
-        Assert.Equal("* 2 FETCH (UID 9)\r\na3 OK UID FETCH completed\r\n", await FetchAsync("UID FETCH * UID", new GapStore()));
+        Assert.Equal("* 2 FETCH (UID 9)\r\na3 OK UID FETCH completed\r\n", await InInboxAsync("UID FETCH * UID", new GapStore()));
     }
 
     [Fact]
@@ -246,7 +262,7 @@ public class ImapSessionTests
 
         Assert.Equal(
             $"* 1 FETCH (UID 1 FLAGS () BODY[] {{12}}\r\n{Encoding.Latin1.GetString(content)})\r\na3 OK UID FETCH completed\r\n",
-            await FetchAsync("UID FETCH 1 (FLAGS BODY.PEEK[])"));
+            await InInboxAsync("UID FETCH 1 (FLAGS BODY.PEEK[])"));
     }
 
     [Fact]
@@ -257,21 +273,21 @@ public class ImapSessionTests
         Assert.Equal(
             "* 1 FETCH (UID 1 BODY[HEADER.FIELDS (DATE subject \"X(\")] {27}\r\n" +
             "Subject: x\r\n y\r\nDate: d\r\n\r\n)\r\na3 OK UID FETCH completed\r\n",
-            await FetchAsync("UID FETCH 1 BODY.PEEK[HEADER.FIELDS (DATE subject \"X(\")]"));
+            await InInboxAsync("UID FETCH 1 BODY.PEEK[HEADER.FIELDS (DATE subject \"X(\")]"));
     }
 
     [Fact]
     public async Task UidFetch_SaysNo_WhenMessageIsGone()
     {
         Assert.Equal("a3 NO [EXPUNGEISSUED] Some messages no longer exist\r\n",
-            await FetchAsync("UID FETCH 5 BODY.PEEK[]", new GapStore()));
+            await InInboxAsync("UID FETCH 5 BODY.PEEK[]", new GapStore()));
     }
 
     [Fact]
     public async Task UidFetch_ReportsUnavailable_WhenStoreThrows()
     {
         Assert.Equal("a3 NO [UNAVAILABLE] Message is temporarily unavailable\r\n",
-            await FetchAsync("UID FETCH 9 BODY.PEEK[]", new GapStore()));
+            await InInboxAsync("UID FETCH 9 BODY.PEEK[]", new GapStore()));
     }
 
     [Fact]
@@ -292,5 +308,120 @@ public class ImapSessionTests
         ReadOnlyMemory<byte>? content = await _store.ReadMessageAsync(
             new InMemoryUser(user), "INBOX", uidValidity, uid, TestContext.Current.CancellationToken);
         Assert.Equal(found, content.HasValue);
+    }
+
+    [Fact]
+    public async Task UidFetch_BodyWithoutPeek_MarksMessageSeen()
+    {
+        _store.AddMessage("bob", "INBOX", "hi"u8.ToArray(), @"\Flagged");
+
+        // The change is reported once, and it stays in the store: a new session sees it too.
+        Assert.Equal(
+            "* 1 FETCH (UID 1 BODY[] {2}\r\nhi FLAGS (\\Flagged \\Seen))\r\na3 OK UID FETCH completed\r\n" +
+            "* 1 FETCH (UID 1 BODY[] {2}\r\nhi)\r\na4 OK UID FETCH completed\r\n",
+            await InInboxAsync("UID FETCH 1 BODY[]\r\na4 UID FETCH 1 BODY[]"));
+        Assert.Equal("* 1 FETCH (UID 1 FLAGS (\\Flagged \\Seen))\r\na3 OK UID FETCH completed\r\n",
+            await InInboxAsync("UID FETCH 1 FLAGS"));
+    }
+
+    [Fact]
+    public async Task UidFetch_BodyWithoutPeek_ReportsNewFlagsOnce_WhenFlagsAreRequested()
+    {
+        _store.AddMessage("bob", "INBOX", "hi"u8.ToArray());
+        Assert.Equal("* 1 FETCH (UID 1 FLAGS (\\Seen) BODY[] {2}\r\nhi)\r\na3 OK UID FETCH completed\r\n",
+            await InInboxAsync("UID FETCH 1 (FLAGS BODY[])"));
+    }
+
+    [Fact]
+    public async Task UidFetch_Peek_DoesNotMarkMessageSeen()
+    {
+        _store.AddMessage("bob", "INBOX", "hi"u8.ToArray());
+        string answer = await InInboxAsync("UID FETCH 1 BODY.PEEK[]\r\na4 UID FETCH 1 FLAGS");
+        Assert.EndsWith("* 1 FETCH (UID 1 FLAGS ())\r\na4 OK UID FETCH completed\r\n", answer);
+    }
+
+    [Theory]
+    [InlineData(@"+FLAGS (\seen)", @"\Flagged \Seen")]
+    [InlineData(@"+FLAGS (\FLAGGED)", @"\Flagged")]              // already there
+    [InlineData(@"-FLAGS (\flagged \Seen)", "")]
+    [InlineData(@"FLAGS (\Draft \draft)", @"\Draft")]
+    [InlineData("FLAGS ()", "")]
+    [InlineData(@"+FLAGS ($Junk \Recent)", @"\Flagged")]         // unsupported flags are ignored
+    public async Task UidStore_ChangesFlags_InStoreAndInSession(string arguments, string expected)
+    {
+        _store.AddMessage("bob", "INBOX", [], @"\Flagged");
+        string flags = $"* 1 FETCH (UID 1 FLAGS ({expected}))\r\n";
+
+        Assert.Equal(
+            $"{flags}a3 OK UID STORE completed\r\n{flags}a4 OK UID FETCH completed\r\n",
+            await InInboxAsync($"UID STORE 1 {arguments}\r\na4 UID FETCH 1 FLAGS"));
+        Assert.Equal($"{flags}a3 OK UID FETCH completed\r\n", await InInboxAsync("UID FETCH 1 FLAGS"));
+    }
+
+    [Fact]
+    public async Task UidStore_Silent_ChangesFlagsWithoutReportingThem()
+    {
+        _store.AddMessage("bob", "INBOX", []);
+        Assert.Equal(
+            "a3 OK UID STORE completed\r\n* 1 FETCH (UID 1 FLAGS (\\Seen))\r\na4 OK UID FETCH completed\r\n",
+            await InInboxAsync("UID STORE 1 +FLAGS.SILENT (\\Seen)\r\na4 UID FETCH 1 FLAGS"));
+    }
+
+    [Theory]
+    [InlineData("5 +FLAGS", "NO [EXPUNGEISSUED] Some messages no longer exist")]
+    [InlineData("5 +FLAGS.SILENT", "OK UID STORE completed")]   // RFC 2180 #4.2.1
+    [InlineData("9 +FLAGS", "NO [UNAVAILABLE] Flags cannot be changed now")]
+    [InlineData("7 +FLAGS", "OK UID STORE completed")]          // never existed: skipped silently
+    public async Task UidStore_ReportsProblems(string arguments, string expected)
+    {
+        Assert.Equal($"a3 {expected}\r\n", await InInboxAsync($"UID STORE {arguments} (\\Seen)", new GapStore()));
+    }
+
+    [Fact]
+    public async Task Close_RemovesDeletedMessages_AndNeverReusesTheirUids()
+    {
+        for (int i = 0; i < 3; i++)
+            _store.AddMessage("bob", "INBOX", []);
+
+        Assert.Equal(
+            "a3 OK UID STORE completed\r\na4 OK CLOSE completed\r\na5 BAD Select mailbox first\r\n",
+            await InInboxAsync("UID STORE 2:3 +FLAGS.SILENT (\\Deleted)\r\na4 CLOSE\r\na5 UID FETCH 1 UID"));
+
+        Assert.Equal(4u, _store.AddMessage("bob", "INBOX", []));
+        Assert.Equal("* 1 FETCH (UID 1)\r\n* 2 FETCH (UID 4)\r\na3 OK UID FETCH completed\r\n",
+            await InInboxAsync("UID FETCH 1:* UID"));
+    }
+
+    [Fact]
+    public async Task Select_AnotherMailbox_DoesNotRemoveDeletedMessages()
+    {
+        _store.AddMessage("bob", "INBOX", [], @"\Deleted");
+        await InInboxAsync("SELECT INBOX");
+        Assert.StartsWith("* 1 FETCH (UID 1)", await InInboxAsync("UID FETCH 1 UID"));
+    }
+
+    [Fact]
+    public async Task Close_StillCloses_WhenStoreThrows()
+    {
+        Assert.Equal(
+            "* NO [UNAVAILABLE] Deleted messages could not be removed now\r\na3 OK CLOSE completed\r\na4 BAD Select mailbox first\r\n",
+            await InInboxAsync("CLOSE\r\na4 CLOSE", new GapStore()));
+    }
+
+    [Fact]
+    public async Task Store_KeepsBothChanges_AndDoesNotTouchOldSnapshots()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        var bob = new InMemoryUser("bob");
+        _store.AddMessage("bob", "INBOX", []);
+        MailboxSnapshot before = (await _store.OpenAsync(bob, "INBOX", token))!;
+
+        // Two devices that both saw the message without flags.
+        await _store.ChangeFlagsAsync(bob, "INBOX", 42, 1, FlagChange.Add, [@"\Seen"], token);
+        IReadOnlyList<string>? flags = await _store.ChangeFlagsAsync(bob, "INBOX", 42, 1, FlagChange.Add, [@"\Flagged"], token);
+
+        Assert.Equal([@"\Seen", @"\Flagged"], flags);
+        Assert.Empty(before.Messages[0].Flags);
+        Assert.Null(await _store.ChangeFlagsAsync(bob, "INBOX", 41, 1, FlagChange.Add, [@"\Draft"], token));
     }
 }

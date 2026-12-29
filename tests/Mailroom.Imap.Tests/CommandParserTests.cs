@@ -92,4 +92,35 @@ public class CommandParserTests
         var ex = Assert.Throws<CommandParseException>(() => CommandParser.Parse(input));
         Assert.Equal(expectedTag, ex.Tag);
     }
+
+    [Theory]
+    [InlineData(@"+FLAGS (\Seen)", FlagChange.Add, false, @"\Seen")]
+    [InlineData(@"+flags.silent (\Seen \Deleted)", FlagChange.Add, true, @"\Seen \Deleted")]
+    [InlineData(@"-FLAGS \Seen $Junk", FlagChange.Remove, false, @"\Seen $Junk")]   // no parentheses
+    [InlineData("-FLAGS.SILENT (x)", FlagChange.Remove, true, "x")]
+    [InlineData("FLAGS ()", FlagChange.Replace, false, "")]                         // clears all flags
+    [InlineData(@"FLAGS.SILENT (\Draft)", FlagChange.Replace, true, @"\Draft")]
+    public void Parses_UidStore(string arguments, FlagChange change, bool silent, string flags)
+    {
+        var store = Assert.IsType<UidStoreCommand>(CommandParser.Parse($"a1 UID STORE 1,5:* {arguments}\r\n"));
+        Assert.Equal([new UidRange(1, 1), new UidRange(5, null)], store.Uids);
+        Assert.Equal(change, store.Change);
+        Assert.Equal(silent, store.Silent);
+        Assert.Equal(flags, string.Join(' ', store.Flags));
+    }
+
+    [Theory]
+    [InlineData("a1 UID STORE 1\r\n")]
+    [InlineData("a1 UID STORE 1 +FLAGS\r\n")]
+    [InlineData("a1 UID STORE 1 +FLAGS \r\n")]              // without parentheses at least one flag is needed
+    [InlineData("a1 UID STORE 1 *FLAGS (x)\r\n")]
+    [InlineData("a1 UID STORE 1 +LABELS (x)\r\n")]
+    [InlineData("a1 UID STORE 1 +FLAGS (\\Seen\r\n")]       // not closed
+    [InlineData("a1 UID STORE 1 +FLAGS (\\)\r\n")]          // only a backslash
+    [InlineData("a1 UID STORE 1 +FLAGS \\Seen)\r\n")]
+    [InlineData("a1 CLOSE x\r\n")]
+    public void Throws_WhenStoreOrCloseIsInvalid(string input)
+    {
+        Assert.Throws<CommandParseException>(() => CommandParser.Parse(input));
+    }
 }

@@ -40,6 +40,7 @@ public static class CommandParser
                 "LOGIN" => ParseLogin(tag, reader),
                 "SELECT" => ParseSelect(tag, reader),
                 "UID" => ParseUid(tag, reader),
+                "CLOSE" => new CloseCommand(tag),
                 _ => throw new FormatException($"Unknown command: {name}"),
             };
 
@@ -76,13 +77,14 @@ public static class CommandParser
     /// <summary>
     /// uid: "UID" SP followed by a command that takes UIDs instead of sequence numbers.
     /// </summary>
-    private static UidFetchCommand ParseUid(string tag, CommandReader reader)
+    private static Command ParseUid(string tag, CommandReader reader)
     {
         reader.ExpectSpace();
         string name = reader.ReadAtom();
         return name.ToUpperInvariant() switch
         {
             "FETCH" => ParseUidFetch(tag, reader),
+            "STORE" => ParseUidStore(tag, reader),
             _ => throw new FormatException($"Unknown command: UID {name}"),
         };
     }
@@ -96,6 +98,32 @@ public static class CommandParser
         List<UidRange> uids = reader.ReadUidSet();
         reader.ExpectSpace();
         return new UidFetchCommand(tag, uids, FetchItemParser.ParseItems(reader));
+    }
+
+    /// <summary>
+    /// The arguments of UID STORE: SP sequence-set SP ["+" / "-"] "FLAGS" [".SILENT"] SP flags.
+    /// </summary>
+    private static UidStoreCommand ParseUidStore(string tag, CommandReader reader)
+    {
+        reader.ExpectSpace();
+        List<UidRange> uids = reader.ReadUidSet();
+        reader.ExpectSpace();
+
+        // "+", "-" and "." are ATOM-CHARs, so the whole name is one atom.
+        string name = reader.ReadAtom();
+        (FlagChange change, bool silent) = name.ToUpperInvariant() switch
+        {
+            "+FLAGS" => (FlagChange.Add, false),
+            "+FLAGS.SILENT" => (FlagChange.Add, true),
+            "-FLAGS" => (FlagChange.Remove, false),
+            "-FLAGS.SILENT" => (FlagChange.Remove, true),
+            "FLAGS" => (FlagChange.Replace, false),
+            "FLAGS.SILENT" => (FlagChange.Replace, true),
+            _ => throw new FormatException($"Unknown STORE item: {name}"),
+        };
+
+        reader.ExpectSpace();
+        return new UidStoreCommand(tag, uids, change, reader.ReadFlags(), silent);
     }
 
     /// <summary>

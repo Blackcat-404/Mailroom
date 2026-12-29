@@ -33,4 +33,31 @@ public interface IMailStore
     /// </returns>
     Task<ReadOnlyMemory<byte>?> ReadMessageAsync(
         IImapUser user, string mailbox, uint uidValidity, uint uid, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Changes the flags of one message. Must be atomic: two sessions may change the same message at once,
+    /// and neither change may be lost. That is why it receives the change and not the resulting flags.
+    /// Throw only when the store itself failed: the client is then told to retry later.
+    /// </summary>
+    /// <param name="user">The user returned by <see cref="IImapAuthenticator"/>.</param>
+    /// <param name="mailbox">The name from <see cref="MailboxSnapshot.Name"/>.</param>
+    /// <param name="uidValidity">UIDVALIDITY the session knows. If the mailbox has another one by now, return null.</param>
+    /// <param name="uid">UID of the message.</param>
+    /// <param name="change">What to do with <paramref name="flags"/>.</param>
+    /// <param name="flags">System flags without duplicates, e.g. \Seen. May be empty.</param>
+    /// <param name="cancellationToken">Signals that the result is no longer needed.</param>
+    /// <returns>All flags the message has now, or null when there is no such message.</returns>
+    Task<IReadOnlyList<string>?> ChangeFlagsAsync(
+        IImapUser user, string mailbox, uint uidValidity, uint uid,
+        FlagChange change, IReadOnlyList<string> flags, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Permanently removes every message that has the \Deleted flag. Their UIDs must never be used again.
+    /// Throw only when the store itself failed.
+    /// </summary>
+    /// <param name="user">The user returned by <see cref="IImapAuthenticator"/>.</param>
+    /// <param name="mailbox">The name from <see cref="MailboxSnapshot.Name"/>.</param>
+    /// <param name="uidValidity">UIDVALIDITY the session knows. If the mailbox has another one by now, do nothing.</param>
+    /// <param name="cancellationToken">Signals that the result is no longer needed.</param>
+    Task ExpungeAsync(IImapUser user, string mailbox, uint uidValidity, CancellationToken cancellationToken);
 }
