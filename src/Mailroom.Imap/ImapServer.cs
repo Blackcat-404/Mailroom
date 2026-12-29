@@ -11,15 +11,11 @@ namespace Mailroom.Imap;
 /// </summary>
 public class ImapServer
 {
-    /// <summary>
-    /// How long a client may take for the TLS handshake. Without a limit a silent client would hold its connection forever.
-    /// </summary>
-    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(30);
-
     private readonly IPEndPoint _endPoint;
     private readonly IImapAuthenticator _authenticator;
     private readonly IMailStore _store;
     private readonly X509Certificate2? _certificate;
+    private readonly TlsMode _tlsMode;
 
     /// <summary>
     /// Creates a server; it starts listening in <see cref="RunAsync"/>.
@@ -28,16 +24,18 @@ public class ImapServer
     /// <param name="authenticator">Checks user names and passwords. Shared by all sessions.</param>
     /// <param name="store">Gives access to mail. Shared by all sessions.</param>
     /// <param name="certificate">
-    /// Certificate with its private key: every connection then starts with TLS (implicit TLS, RFC 8314, usually port 993).
-    /// Null means no encryption at all, passwords included: only for tests and local use.
+    /// Certificate with its private key. Null means no encryption at all, passwords included: only for tests and local use.
     /// </param>
+    /// <param name="tlsMode">When a connection switches to TLS. Has no effect without a certificate.</param>
     public ImapServer(
-        IPEndPoint endPoint, IImapAuthenticator authenticator, IMailStore store, X509Certificate2? certificate = null)
+        IPEndPoint endPoint, IImapAuthenticator authenticator, IMailStore store,
+        X509Certificate2? certificate = null, TlsMode tlsMode = TlsMode.Implicit)
     {
         _endPoint = endPoint;
         _authenticator = authenticator;
         _store = store;
         _certificate = certificate;
+        _tlsMode = tlsMode;
     }
 
     /// <summary>
@@ -71,10 +69,10 @@ public class ImapServer
 
             try
             {
-                if (_certificate is null)
-                    await new ImapSession(client.GetStream(), _authenticator, _store).RunAsync();
-                else
+                if (_certificate is not null && _tlsMode == TlsMode.Implicit)
                     await RunOverTlsAsync(client.GetStream(), _certificate);
+                else
+                    await new ImapSession(client.GetStream(), _authenticator, _store, _certificate).RunAsync();
             }
             catch (IOException)
             {
@@ -94,23 +92,13 @@ public class ImapServer
     }
 
     /// <summary>
-    /// Does the TLS handshake, then runs the session on top of the encrypted stream.
+    /// Implicit TLS: the handshake comes first, the session runs on top of the encrypted stream.
     /// </summary>
     /// <param name="stream">The raw connection.</param>
     /// <param name="certificate">Proves to the client that this is the right server.</param>
-    /// <exception cref="AuthenticationException">The handshake failed.</exception>
-    /// <exception cref="OperationCanceledException">The handshake took too long.</exception>
     private async Task RunOverTlsAsync(Stream stream, X509Certificate2 certificate)
     {
-        await using var tls = new SslStream(stream);
-
-        using (var timeout = new CancellationTokenSource(HandshakeTimeout))
-        {
-            // Protocol versions are left to the operating system, as Microsoft recommends.
-            var options = new SslServerAuthenticationOptions { ServerCertificate = certificate };
-            await tls.AuthenticateAsServerAsync(options, timeout.Token);
-        }
-
+        await using SslStream tls = await TlsHandshake.AcceptAsync(stream, certificate);
         await new ImapSession(tls, _authenticator, _store).RunAsync();
 
         // Tells the client that the end is intended and the connection was not cut by someone in between.

@@ -38,6 +38,7 @@ public static class CommandParser
                 "NOOP" => new NoopCommand(tag),
                 "IDLE" => new IdleCommand(tag),
                 "LOGOUT" => new LogoutCommand(tag),
+                "STARTTLS" => new StartTlsCommand(tag),
                 "LOGIN" => ParseLogin(tag, reader),
                 "SELECT" => ParseSelect(tag, reader),
                 "UID" => ParseUid(tag, reader),

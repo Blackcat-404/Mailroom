@@ -1,4 +1,8 @@
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 namespace Mailroom.Imap;
@@ -20,9 +24,10 @@ public partial class ImapSession
     }
 
     /// <summary>
-    /// Sent in the greeting and in the CAPABILITY response; must stay identical in both.
+    /// Sent in the greeting and in the CAPABILITY response. Changes after STARTTLS, so the client asks again.
     /// </summary>
-    private const string Capabilities = "IMAP4rev1 IDLE";
+    private string Capabilities =>
+        _startTlsCertificate is null ? "IMAP4rev1 IDLE" : "IMAP4rev1 IDLE STARTTLS LOGINDISABLED";
 
     /// <summary>
     /// The flags every mailbox supports, as listed in the answer to SELECT. Others are not stored.
@@ -31,11 +36,23 @@ public partial class ImapSession
 
     private const string Seen = @"\Seen";
 
-    private readonly CommandFramer _framer;
-    private readonly Stream _stream;
-    private readonly StreamWriter _writer;
+    // Replaced together by STARTTLS, see UseStream.
+    private CommandFramer _framer;
+    private Stream _stream;
+    private StreamWriter _writer;
     private readonly IImapAuthenticator _authenticator;
     private readonly IMailStore _store;
+
+    /// <summary>
+    /// Not null while the connection is unencrypted and the client is expected to send STARTTLS.
+    /// LOGIN is refused as long as it is set.
+    /// </summary>
+    private X509Certificate2? _startTlsCertificate;
+
+    /// <summary>
+    /// The encrypted stream made by STARTTLS. The session created it, so the session closes it.
+    /// </summary>
+    private SslStream? _tls;
 
     private SessionState _state = SessionState.NotAuthenticated;
 
@@ -59,26 +76,63 @@ public partial class ImapSession
     /// <summary>
     /// Creates a session; the conversation starts in <see cref="RunAsync"/>.
     /// </summary>
-    /// <param name="stream">The connection. Any stream will do, so TLS needs no changes here.</param>
+    /// <param name="stream">The connection. For implicit TLS, the already encrypted stream.</param>
     /// <param name="authenticator">Checks user names and passwords.</param>
     /// <param name="store">Gives access to mail.</param>
-    public ImapSession(Stream stream, IImapAuthenticator authenticator, IMailStore store)
+    /// <param name="startTlsCertificate">
+    /// Offers STARTTLS with this certificate and refuses LOGIN until the client has used it.
+    /// Null when the stream is encrypted already or encryption is not wanted.
+    /// </param>
+    public ImapSession(
+        Stream stream, IImapAuthenticator authenticator, IMailStore store, X509Certificate2? startTlsCertificate = null)
     {
         _authenticator = authenticator;
         _store = store;
+        _startTlsCertificate = startTlsCertificate;
+        UseStream(stream);
+    }
+
+    /// <summary>
+    /// Makes the session read from and write to this stream, with nothing left over from the previous one.
+    /// </summary>
+    [MemberNotNull(nameof(_stream), nameof(_writer), nameof(_framer))]
+    private void UseStream(Stream stream)
+    {
+        var writer = new StreamWriter(stream) { NewLine = "\r\n", AutoFlush = true };
         _stream = stream;
-        _writer = new StreamWriter(stream) { NewLine = "\r\n", AutoFlush = true };
-        _framer = new CommandFramer(PipeReader.Create(stream), () => _writer.WriteLineAsync("+ Ready for literal data"));
+        _writer = writer;
+        _framer = new CommandFramer(PipeReader.Create(stream), () => writer.WriteLineAsync("+ Ready for literal data"));
     }
 
     /// <summary>
     /// Greets the client and serves its commands until it logs out or disconnects.
     /// </summary>
     /// <exception cref="IOException">The connection broke.</exception>
+    /// <exception cref="AuthenticationException">The TLS handshake after STARTTLS failed.</exception>
+    /// <exception cref="OperationCanceledException">The TLS handshake after STARTTLS took too long.</exception>
     public async Task RunAsync()
     {
-        await _writer.WriteLineAsync($"* OK [CAPABILITY {Capabilities}] Mailroom ready");
+        try
+        {
+            await _writer.WriteLineAsync($"* OK [CAPABILITY {Capabilities}] Mailroom ready");
+            await ServeCommandsAsync();
 
+            // Tells the client that the end is intended and the connection was not cut by someone in between.
+            if (_tls is not null)
+                await _tls.ShutdownAsync();
+        }
+        finally
+        {
+            if (_tls is not null)
+                await _tls.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Reads commands and answers them until the client logs out or disconnects.
+    /// </summary>
+    private async Task ServeCommandsAsync()
+    {
         while (_state != SessionState.Logout)
         {
             string? text;
@@ -125,6 +179,9 @@ public partial class ImapSession
                     await _writer.WriteLineAsync($"{c.Tag} OK LOGOUT completed");
                     _state = SessionState.Logout;
                     break;
+                case StartTlsCommand c:
+                    await HandleStartTlsAsync(c);
+                    break;
                 case LoginCommand c:
                     await HandleLoginAsync(c);
                     break;
@@ -159,6 +216,28 @@ public partial class ImapSession
     }
 
     /// <summary>
+    /// STARTTLS: continues the same conversation over an encrypted stream.
+    /// </summary>
+    private async Task HandleStartTlsAsync(StartTlsCommand startTls)
+    {
+        if (_startTlsCertificate is null)
+        {
+            // RFC 9051 #6.2.1: BAD when TLS is already active, which includes implicit TLS.
+            await _writer.WriteLineAsync($"{startTls.Tag} BAD STARTTLS is not available");
+            return;
+        }
+
+        await _writer.WriteLineAsync($"{startTls.Tag} OK Begin TLS negotiation now");
+        _tls = await TlsHandshake.AcceptAsync(_stream, _startTlsCertificate);
+        _startTlsCertificate = null;
+
+        // RFC 9051 #6.2.1: whatever came in plaintext after STARTTLS must be thrown away. Someone in between could
+        // have added it, and it would run as if it had arrived encrypted. It is in the buffer of the old framer,
+        // which nobody reads any more.
+        UseStream(_tls);
+    }
+
+    /// <summary>
     /// LOGIN: asks the authenticator; success moves the session to Authenticated.
     /// </summary>
     private async Task HandleLoginAsync(LoginCommand login)
@@ -167,6 +246,13 @@ public partial class ImapSession
         if (_state != SessionState.NotAuthenticated)
         {
             await _writer.WriteLineAsync($"{login.Tag} BAD Already logged in");
+            return;
+        }
+
+        if (_startTlsCertificate is not null)
+        {
+            // The password has already travelled in the clear; at least do not reward the client for it.
+            await _writer.WriteLineAsync($"{login.Tag} NO [PRIVACYREQUIRED] Use STARTTLS first");
             return;
         }
 

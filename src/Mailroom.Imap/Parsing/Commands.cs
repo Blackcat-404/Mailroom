@@ -31,6 +31,12 @@ public record IdleCommand(string Tag) : Command(Tag);
 public record LogoutCommand(string Tag) : Command(Tag);
 
 /// <summary>
+/// STARTTLS: switch this connection to TLS.
+/// </summary>
+/// <param name="Tag">Echoed by the server in the tagged response.</param>
+public record StartTlsCommand(string Tag) : Command(Tag);
+
+/// <summary>
 /// LOGIN: authenticate with a plaintext password.
 /// </summary>
 /// <param name="Tag">Echoed by the server in the tagged response.</param>
